@@ -1,11 +1,22 @@
+console.log('[StudyFlow] script.js loaded version AUTH_FIX_FINAL_1');
+
 // Supabase Configuration
 const SUPABASE_URL = 'https://qfltoobfrjprdgdahfed.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_mK4EXoF5jYoLL7HHNzkUCQ_aM1YJyfq';
 
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+console.log('[StudyFlow] Supabase client initialized once');
+
 let currentUser = null;
 let syncTimeout = null;
 let currentAuthView = 'landing'; // 'landing' | 'login' | 'register' | 'forgot'
+
+// Auth load guards — prevents concurrent loadUserData calls and duplicate listener
+let authInitialized = false;
+let hasAuthStarted = false;
+let isLoadingUserData = false;
+let userDataLoadPromise = null;
+let isSigningIn = false;
 
 // Data Model
 let appData = {
@@ -33,7 +44,9 @@ let analyzerSlideCount = 0;
 let currentCourseId = null;
 
 // Initialize
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
+    console.log('[StudyFlow] DOMContentLoaded');
+
     if (typeof pdfjsLib !== 'undefined') {
         pdfjsLib.GlobalWorkerOptions.workerSrc =
             'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
@@ -45,7 +58,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (signinBtn) {
         signinBtn.addEventListener('click', () => {
-            console.log('[StudyFlow] Sign In clicked');
             navigate('login');
         });
     } else {
@@ -61,33 +73,103 @@ document.addEventListener('DOMContentLoaded', () => {
         console.error('[StudyFlow] auth-register-btn not found');
     }
 
-    // Show auth screen immediately while session is checked
+    await initAuth();
+});
+
+async function initAuth() {
+    if (hasAuthStarted) {
+        console.log('[StudyFlow] initAuth ignored — already started');
+        return;
+    }
+    hasAuthStarted = true;
+    authInitialized = true;
+    console.log('[StudyFlow] initAuth started');
+
     navigate('auth-screen');
 
-    supabaseClient.auth.onAuthStateChange(async (event, session) => {
-        if (session && (event === 'SIGNED_IN' || event === 'INITIAL_SESSION')) {
+    try {
+        const { data, error } = await supabaseClient.auth.getSession();
+
+        if (error) {
+            console.error('[StudyFlow] initAuth getSession error', error);
+        }
+
+        const session = data?.session;
+
+        if (session?.user) {
+            console.log('[StudyFlow] initAuth session found', session.user.id);
             currentUser = session.user;
-            await loadUserData(session.user);
+            await loadUserData(currentUser);
+            console.log('[StudyFlow] initAuth navigating to app');
             navigateToApp();
-        } else if (!session && event === 'INITIAL_SESSION') {
-            // Only redirect to landing if user hasn't already navigated to a sub-auth screen
-            if (currentAuthView === 'landing') {
-                navigate('auth-screen');
+            return;
+        }
+
+        console.log('[StudyFlow] initAuth no session');
+        currentUser = null;
+        navigateToAuthScreen();
+
+    } catch (err) {
+        console.error('[StudyFlow] initAuth failed', err);
+        currentUser = null;
+        navigateToAuthScreen();
+
+    } finally {
+        isSigningIn = false;
+        isLoadingUserData = false;
+        userDataLoadPromise = null;
+        resetLoginButtonIfExists();
+        console.log('[StudyFlow] initAuth finished');
+    }
+
+    // --- Single onAuthStateChange listener for ongoing events ---
+    supabaseClient.auth.onAuthStateChange(async (event, session) => {
+        console.log('[StudyFlow] auth event:', event, '| has session:', !!session);
+
+        if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+            if (!session?.user) return;
+
+            if (currentUser && !isLoadingUserData && !userDataLoadPromise) {
+                console.log('[StudyFlow] user already loaded, forcing navigation');
+                navigateToApp();
+                resetLoginButtonIfExists();
+                return;
             }
-        } else if (event === 'SIGNED_OUT') {
+
+            if (!currentUser) {
+                currentUser = session.user;
+                console.log('[StudyFlow] currentUser set:', currentUser.id);
+            }
+
+            if (!isLoadingUserData) {
+                await loadUserData(currentUser);
+            } else if (userDataLoadPromise) {
+                console.log('[StudyFlow] awaiting existing loadUserData promise');
+                await userDataLoadPromise;
+            }
+
+            navigateToApp();
+            resetLoginButtonIfExists();
+            return;
+        }
+
+        if (event === 'SIGNED_OUT') {
             currentUser = null;
+            isSigningIn = false;
+            isLoadingUserData = false;
+            userDataLoadPromise = null;
             appData = { settings: null, subjects: [], chapters: [], sections: [], plan: [], weakPoints: [] };
             localStorage.removeItem('studyFlowData');
-            currentAuthView = 'landing';
-            navigate('auth-screen');
+            navigateToAuthScreen();
         }
     });
-});
+}
 
 // --- STATE MANAGEMENT ---
 function saveState() {
+    console.log('[StudyFlow] saveState called');
     localStorage.setItem('studyFlowData', JSON.stringify(appData));
-    debouncedSync();
+    if (currentUser) debouncedSync();
 }
 
 function loadState() {
@@ -104,58 +186,87 @@ function debouncedSync() {
 
 async function syncToSupabase() {
     if (!currentUser) return;
+    console.log('[StudyFlow] Saving to Supabase');
     try {
-        await supabaseClient
+        const { error } = await supabaseClient
             .from('user_study_data')
-            .update({ data: appData, updated_at: new Date().toISOString() })
-            .eq('user_id', currentUser.id);
+            .upsert({
+                user_id: currentUser.id,
+                username: currentUser.user_metadata?.username || currentUser.email?.split('@')[0] || '',
+                data: appData,
+                updated_at: new Date().toISOString()
+            }, { onConflict: 'user_id' });
+        if (error) throw error;
+        console.log('[StudyFlow] Supabase save success');
     } catch (err) {
-        console.warn('Supabase sync error:', err);
+        console.warn('[StudyFlow] Supabase save error:', err);
     }
 }
 
 async function loadUserData(user) {
-    try {
-        const { data: row, error } = await supabaseClient
-            .from('user_study_data')
-            .select('*')
-            .eq('user_id', user.id)
-            .maybeSingle();
+    if (!user?.id) return;
 
-        if (error) throw error;
+    if (isLoadingUserData && userDataLoadPromise) {
+        console.log('[StudyFlow] loadUserData already running, awaiting existing promise');
+        return userDataLoadPromise;
+    }
 
-        if (!row) {
-            // New user — migrate any existing localStorage data
-            const localRaw = localStorage.getItem('studyFlowData');
-            appData = localRaw
-                ? JSON.parse(localRaw)
-                : { settings: null, subjects: [], chapters: [], sections: [], plan: [], weakPoints: [] };
+    isLoadingUserData = true;
+    console.log('[StudyFlow] loadUserData started');
 
-            await supabaseClient.from('user_study_data').insert({
-                user_id: user.id,
-                username: user.user_metadata?.username || user.email?.split('@')[0] || '',
-                data: appData
-            });
-        } else {
-            const d = row.data || {};
-            appData = {
-                settings:   d.settings   ?? null,
-                subjects:   d.subjects   ?? [],
-                chapters:   d.chapters   ?? [],
-                sections:   d.sections   ?? [],
-                plan:       d.plan       ?? [],
-                weakPoints: d.weakPoints ?? []
-            };
-            localStorage.setItem('studyFlowData', JSON.stringify(appData));
+    userDataLoadPromise = (async () => {
+        try {
+            const { data: row, error } = await supabaseClient
+                .from('user_study_data')
+                .select('data, username, updated_at')
+                .eq('user_id', user.id)
+                .maybeSingle();
+
+            if (error) throw error;
+
+            if (!row) {
+                const localRaw = localStorage.getItem('studyFlowData');
+                appData = localRaw
+                    ? JSON.parse(localRaw)
+                    : { settings: null, subjects: [], chapters: [], sections: [], plan: [], weakPoints: [] };
+
+                await supabaseClient.from('user_study_data').upsert({
+                    user_id: user.id,
+                    username: user.user_metadata?.username || user.email?.split('@')[0] || '',
+                    data: appData,
+                    updated_at: new Date().toISOString()
+                }, { onConflict: 'user_id' });
+            } else {
+                const d = row.data || {};
+                appData = {
+                    settings:   d.settings   ?? null,
+                    subjects:   d.subjects   ?? [],
+                    chapters:   d.chapters   ?? [],
+                    sections:   d.sections   ?? [],
+                    plan:       d.plan       ?? [],
+                    weakPoints: d.weakPoints ?? []
+                };
+                localStorage.setItem('studyFlowData', JSON.stringify(appData));
+            }
+
+            console.log('[StudyFlow] loadUserData finished');
+        } catch (err) {
+            console.error('[StudyFlow] loadUserData error', err);
+            const saved = localStorage.getItem('studyFlowData');
+            if (saved) appData = JSON.parse(saved);
         }
-    } catch (err) {
-        console.warn('loadUserData error:', err);
-        const saved = localStorage.getItem('studyFlowData');
-        if (saved) appData = JSON.parse(saved);
+    })();
+
+    try {
+        await userDataLoadPromise;
+    } finally {
+        isLoadingUserData = false;
+        userDataLoadPromise = null;
     }
 }
 
 function navigateToApp() {
+    console.log('[StudyFlow] navigateToApp called');
     if (appData.settings && appData.plan.length > 0) {
         navigate('today-plan');
     } else if (appData.settings) {
@@ -163,6 +274,30 @@ function navigateToApp() {
     } else {
         navigate('landing');
     }
+}
+
+function navigateToAuthScreen() {
+    console.log('[StudyFlow] navigateToAuthScreen called');
+    currentAuthView = 'landing';
+    navigate('auth-screen');
+}
+
+function setLoginButtonLoading(isLoading) {
+    const btn = document.getElementById('login-submit-btn');
+    if (!btn) return;
+    if (isLoading) {
+        btn._origLabel = btn._origLabel || btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="ph ph-circle-notch spin"></i> Signing in…';
+    } else {
+        btn.disabled = false;
+        btn.innerHTML = btn._origLabel || 'Sign In';
+        btn._origLabel = null;
+    }
+}
+
+function resetLoginButtonIfExists() {
+    setLoginButtonLoading(false);
 }
 
 // --- NAVIGATION ---
@@ -1332,25 +1467,57 @@ function switchPromptTab(type) {
 }
 
 // --- AUTH ---
-async function handleLogin(e) {
-    e.preventDefault();
-    const btn = document.getElementById('login-submit-btn');
-    const origLabel = btn.innerHTML;
-    btn.disabled = true;
-    btn.innerHTML = '<i class="ph ph-circle-notch spin"></i> Signing in…';
+async function handleLogin(event) {
+    event.preventDefault();
+    console.log('[StudyFlow] Sign In clicked');
+
+    if (isSigningIn) {
+        console.log('[StudyFlow] Sign In ignored — already signing in');
+        return;
+    }
+
+    isSigningIn = true;
+    setLoginButtonLoading(true);
     _clearAuthMsg('login-error');
 
-    const { error } = await supabaseClient.auth.signInWithPassword({
-        email: document.getElementById('login-email').value.trim(),
-        password: document.getElementById('login-password').value
-    });
+    try {
+        console.log('[StudyFlow] Sign In started before Supabase call');
 
-    if (error) {
-        btn.disabled = false;
-        btn.innerHTML = origLabel;
-        _showAuthMsg('login-error', error.message, 'error');
+        const email = document.getElementById('login-email').value.trim();
+        const password = document.getElementById('login-password').value;
+
+        const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+
+        console.log('[StudyFlow] Sign In Supabase response received', {
+            hasUser: !!data?.user,
+            hasSession: !!data?.session,
+            hasError: !!error
+        });
+
+        if (error) {
+            console.error('[StudyFlow] Sign In error', error);
+            _showAuthMsg('login-error', error.message, 'error');
+            return;
+        }
+
+        if (data?.user) {
+            currentUser = data.user;
+            await loadUserData(currentUser);
+            navigateToApp();
+            return;
+        }
+
+        console.warn('[StudyFlow] Sign In returned no user and no error');
+
+    } catch (err) {
+        console.error('[StudyFlow] Sign In failed', err);
+        _showAuthMsg('login-error', err.message || 'Sign in failed. Please try again.', 'error');
+
+    } finally {
+        isSigningIn = false;
+        setLoginButtonLoading(false);
+        console.log('[StudyFlow] Sign In finished finally');
     }
-    // On success, onAuthStateChange SIGNED_IN handles navigation
 }
 
 async function handleRegister(e) {
@@ -1511,8 +1678,12 @@ async function resetAllData() {
     if (currentUser) {
         await supabaseClient
             .from('user_study_data')
-            .update({ data: {}, updated_at: new Date().toISOString() })
-            .eq('user_id', currentUser.id);
+            .upsert({
+                user_id: currentUser.id,
+                username: currentUser.user_metadata?.username || currentUser.email?.split('@')[0] || '',
+                data: {},
+                updated_at: new Date().toISOString()
+            }, { onConflict: 'user_id' });
     }
     navigate('landing');
 }
