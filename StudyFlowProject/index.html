@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>StudyFlow</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="app-container">
+        
+        <!-- Navbar -->
+        <nav id="top-nav" class="hidden">
+            <div class="nav-inner">
+                <div class="nav-brand">
+                    <i class="ph ph-books"></i>
+                    <span>StudyFlow</span>
+                </div>
+                <div class="nav-links">
+                    <button onclick="navigate('today-plan')" class="nav-btn"><i class="ph ph-calendar-check"></i> Today</button>
+                    <button onclick="navigate('weekly-plan')" class="nav-btn"><i class="ph ph-calendar-blank"></i> Week</button>
+                    <button onclick="navigate('subjects')" class="nav-btn"><i class="ph ph-graduation-cap"></i> Courses</button>
+                    <button onclick="navigate('weak-points')" class="nav-btn"><i class="ph ph-target"></i> Review</button>
+                </div>
+                <div class="nav-actions">
+                    <button onclick="resetAllData()" class="nav-reset-btn" title="Reset all data">
+                        <i class="ph ph-trash-simple"></i>
+                    </button>
+                    <button onclick="handleLogout()" class="nav-logout-btn" title="Sign out">
+                        <i class="ph ph-sign-out"></i>
+                    </button>
+                </div>
+            </div>
+        </nav>
+        <div id="toast" class="toast hidden"></div>
+
+        <!-- Auth Landing Screen -->
+        <section id="auth-screen" class="screen">
+            <div class="auth-hero">
+                <div class="logo-large"><i class="ph ph-books"></i></div>
+                <h1>StudyFlow</h1>
+                <p class="tagline">Plan smarter. Study better. Aim for A+.</p>
+                <div class="auth-hero-actions">
+                    <button id="auth-signin-btn" class="btn-primary w-full">Sign In</button>
+                    <button id="auth-register-btn" class="btn-secondary w-full">Create Account</button>
+                </div>
+            </div>
+        </section>
+
+        <!-- Login Screen -->
+        <section id="login" class="screen hidden">
+            <div class="auth-card">
+                <div class="auth-brand">
+                    <div class="auth-brand-icon"><i class="ph ph-books"></i></div>
+                    <span>StudyFlow</span>
+                </div>
+                <h2 class="auth-title">Welcome back</h2>
+                <form id="login-form" onsubmit="handleLogin(event)">
+                    <div class="form-group">
+                        <label>Email</label>
+                        <input type="email" id="login-email" placeholder="you@example.com" required autocomplete="email">
+                    </div>
+                    <div class="form-group">
+                        <label>Password</label>
+                        <div class="input-wrapper">
+                            <input type="password" id="login-password" placeholder="Your password" required autocomplete="current-password">
+                            <button type="button" class="input-suffix-btn" onclick="togglePasswordVisibility('login-password', this)" tabindex="-1">
+                                <i class="ph ph-eye"></i>
+                            </button>
+                        </div>
+                    </div>
+                    <div id="login-error" class="auth-error hidden"></div>
+                    <button type="submit" class="btn-primary w-full" id="login-submit-btn">Sign In</button>
+                </form>
+                <div class="auth-links">
+                    <a class="auth-link" onclick="navigate('forgot-password')">Forgot password?</a>
+                    <span class="auth-link-sep">·</span>
+                    <a class="auth-link" onclick="navigate('register')">Create account</a>
+                </div>
+            </div>
+        </section>
+
+        <!-- Register Screen -->
+        <section id="register" class="screen hidden">
+            <div class="auth-card">
+                <div class="auth-brand">
+                    <div class="auth-brand-icon"><i class="ph ph-books"></i></div>
+                    <span>StudyFlow</span>
+                </div>
+                <h2 class="auth-title">Create account</h2>
+                <form id="register-form" onsubmit="handleRegister(event)">
+                    <div class="form-group">
+                        <label>Username</label>
+                        <input type="text" id="reg-username" placeholder="Your name" required autocomplete="username" oninput="validateRegisterForm()">
+                    </div>
+                    <div class="form-group">
+                        <label>Email</label>
+                        <input type="email" id="reg-email" placeholder="you@example.com" required autocomplete="email" oninput="validateRegisterForm()">
+                    </div>
+                    <div class="form-group">
+                        <label>Password</label>
+                        <div class="input-wrapper">
+                            <input type="password" id="reg-password" placeholder="Create a password" required autocomplete="new-password" oninput="validateRegisterForm()">
+                            <button type="button" class="input-suffix-btn" onclick="togglePasswordVisibility('reg-password', this)" tabindex="-1">
+                                <i class="ph ph-eye"></i>
+                            </button>
+                        </div>
+                        <div class="password-strength-bar">
+                            <div class="strength-fill" id="strength-fill"></div>
+                        </div>
+                        <div class="password-rules">
+                            <div class="rule" id="rule-length"><i class="ph ph-x"></i> 8+ characters</div>
+                            <div class="rule" id="rule-upper"><i class="ph ph-x"></i> Uppercase letter</div>
+                            <div class="rule" id="rule-lower"><i class="ph ph-x"></i> Lowercase letter</div>
+                            <div class="rule" id="rule-number"><i class="ph ph-x"></i> Number</div>
+                            <div class="rule" id="rule-symbol"><i class="ph ph-x"></i> Symbol</div>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label>Confirm Password</label>
+                        <div class="input-wrapper">
+                            <input type="password" id="reg-confirm" placeholder="Confirm your password" required autocomplete="new-password" oninput="validateRegisterForm()">
+                            <button type="button" class="input-suffix-btn" onclick="togglePasswordVisibility('reg-confirm', this)" tabindex="-1">
+                                <i class="ph ph-eye"></i>
+                            </button>
+                        </div>
+                        <div class="confirm-status hidden" id="confirm-status"></div>
+                    </div>
+                    <div id="register-error" class="auth-error hidden"></div>
+                    <button type="submit" class="btn-primary w-full" id="reg-submit-btn" disabled>Create Account</button>
+                </form>
+                <div class="auth-links">
+                    <a class="auth-link" onclick="navigate('login')">Already have an account? Sign in</a>
+                </div>
+            </div>
+        </section>
+
+        <!-- Forgot Password Screen -->
+        <section id="forgot-password" class="screen hidden">
+            <div class="auth-card">
+                <button class="icon-btn" onclick="navigate('login')" style="margin-bottom:1.25rem"><i class="ph ph-arrow-left"></i></button>
+                <h2 class="auth-title">Reset password</h2>
+                <p class="text-muted" style="margin-bottom:1.5rem;font-size:0.9rem">Enter your email and we'll send you a reset link.</p>
+                <form id="forgot-form" onsubmit="handleForgotPassword(event)">
+                    <div class="form-group">
+                        <label>Email</label>
+                        <input type="email" id="forgot-email" placeholder="you@example.com" required autocomplete="email">
+                    </div>
+                    <div id="forgot-error" class="auth-error hidden"></div>
+                    <div id="forgot-success" class="auth-success hidden">
+                        <i class="ph ph-check-circle"></i> Reset link sent — check your email.
+                    </div>
+                    <button type="submit" class="btn-primary w-full" id="forgot-submit-btn">Send Reset Link</button>
+                </form>
+                <div class="auth-links">
+                    <a class="auth-link" onclick="navigate('login')">Back to sign in</a>
+                </div>
+            </div>
+        </section>
+
+        <!-- Landing Screen -->
+        <section id="landing" class="screen hidden">
+            <div class="hero">
+                <div class="logo-large"><i class="ph ph-books"></i></div>
+                <h1>StudyFlow</h1>
+                <p class="tagline">Plan smarter. Study better. Aim for A+.</p>
+                <button class="btn-primary large" onclick="navigate('setup')">Create Weekly Plan <i class="ph ph-arrow-right"></i></button>
+            </div>
+        </section>
+
+        <!-- Setup Screen -->
+        <section id="setup" class="screen hidden">
+            <div class="card">
+                <h2><i class="ph ph-gear"></i> Study Setup</h2>
+                <form id="setup-form" onsubmit="handleSetup(event)">
+                    <div class="form-group">
+                        <label for="plan-days">How many days for this plan?</label>
+                        <input type="number" id="plan-days" value="7" min="1" max="30" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="daily-hours">Study hours per day?</label>
+                        <input type="number" id="daily-hours" value="4" min="1" max="24" required>
+                    </div>
+                    <div class="form-group">
+                        <label>Preferred focus block:</label>
+                        <div class="radio-group">
+                            <label class="radio-card">
+                                <input type="radio" name="focus-block" value="25-5">
+                                <span>25m / 5m</span>
+                            </label>
+                            <label class="radio-card">
+                                <input type="radio" name="focus-block" value="45-10" checked>
+                                <span>45m / 10m (Default)</span>
+                            </label>
+                            <label class="radio-card">
+                                <input type="radio" name="focus-block" value="60-15">
+                                <span>60m / 15m</span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label>Target Mode:</label>
+                        <div class="radio-group">
+                            <label class="radio-card">
+                                <input type="radio" name="target-mode" value="pass">
+                                <span>Pass Mode</span>
+                            </label>
+                            <label class="radio-card">
+                                <input type="radio" name="target-mode" value="strong" checked>
+                                <span>Strong Mode</span>
+                            </label>
+                            <label class="radio-card a-plus">
+                                <input type="radio" name="target-mode" value="aplus">
+                                <span>A+ Mode <i class="ph-fill ph-star"></i></span>
+                            </label>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn-primary w-full">Next: Add Subjects</button>
+                </form>
+            </div>
+        </section>
+
+        <!-- Courses Screen -->
+        <section id="subjects" class="screen hidden">
+            <div class="header-action">
+                <h2>My Courses</h2>
+                <button class="btn-secondary" onclick="showAddSubjectModal()"><i class="ph ph-plus"></i> Add Course</button>
+            </div>
+            <div id="subjects-list" class="courses-grid"></div>
+            <button class="btn-primary w-full mt-4" onclick="generatePlan()" id="btn-generate-plan" style="display:none;"><i class="ph ph-magic-wand"></i> Generate Smart Plan</button>
+        </section>
+
+        <!-- Add / Edit Subject Modal -->
+        <div id="subject-modal" class="modal hidden">
+            <div class="modal-content card">
+                <div class="modal-header">
+                    <h3 id="subject-modal-title">Add Course</h3>
+                    <button class="icon-btn" onclick="hideModal('subject-modal')"><i class="ph ph-x"></i></button>
+                </div>
+                <form id="subject-form" onsubmit="handleSaveSubject(event)">
+                    <input type="hidden" id="edit-subject-id" value="">
+                    <div class="form-group">
+                        <label>Course Name</label>
+                        <input type="text" id="subject-name" placeholder="e.g. Calculus I" required>
+                    </div>
+                    <div class="form-group">
+                        <label>Exam Date</label>
+                        <input type="date" id="exam-date" required>
+                    </div>
+                    <div class="form-group">
+                        <label>Priority (1-10)</label>
+                        <input type="number" id="subject-priority" min="1" max="10" value="5" required>
+                    </div>
+                    <div class="form-group">
+                        <label>Subject Type</label>
+                        <select id="subject-type">
+                            <option value="Memorization">Memorization</option>
+                            <option value="Problem Solving">Problem Solving</option>
+                            <option value="Conceptual">Conceptual</option>
+                            <option value="Mixed">Mixed</option>
+                        </select>
+                    </div>
+                    <button type="submit" class="btn-primary w-full" id="subject-submit-btn">Save Subject</button>
+                </form>
+            </div>
+        </div>
+
+        <!-- Edit Chapter Modal -->
+        <div id="chapter-modal" class="modal hidden">
+            <div class="modal-content card">
+                <div class="modal-header">
+                    <h3>Edit Chapter</h3>
+                    <button class="icon-btn" onclick="hideModal('chapter-modal')"><i class="ph ph-x"></i></button>
+                </div>
+                <form id="chapter-edit-form" onsubmit="handleEditChapter(event)">
+                    <input type="hidden" id="edit-chapter-id" value="">
+                    <div class="form-group">
+                        <label>Chapter Name</label>
+                        <input type="text" id="edit-chapter-name" required>
+                    </div>
+                    <div class="form-group">
+                        <label>Slides</label>
+                        <input type="number" id="edit-chapter-slides" min="1" required>
+                    </div>
+                    <div class="form-group">
+                        <label>Importance (1-10)</label>
+                        <input type="number" id="edit-chapter-importance" min="1" max="10" required>
+                    </div>
+                    <div class="form-group">
+                        <label>Difficulty (1-10)</label>
+                        <input type="number" id="edit-chapter-difficulty" min="1" max="10" required>
+                    </div>
+                    <button type="submit" class="btn-primary w-full">Update Chapter</button>
+                </form>
+            </div>
+        </div>
+
+        <!-- Chapters Screen -->
+        <section id="chapters" class="screen hidden">
+            <div class="header-action">
+                <h2>Chapters</h2>
+                <button class="btn-secondary" onclick="openAddChapterModal()"><i class="ph ph-plus"></i> Add Chapter</button>
+            </div>
+            <div class="form-group">
+                <label>Select Subject</label>
+                <select id="chapter-subject-select" onchange="renderChapterList()"></select>
+            </div>
+            <div id="chapters-list" class="list-group"></div>
+            <button class="btn-primary w-full mt-4" onclick="generatePlan()">Generate Smart Plan <i class="ph ph-magic-wand"></i></button>
+        </section>
+
+        <!-- Weekly Plan Screen -->
+        <section id="weekly-plan" class="screen hidden">
+            <div class="header-action">
+                <h2>Weekly Plan</h2>
+                <button class="btn-secondary" id="btn-regenerate" onclick="triggerRegenerate()"><i class="ph ph-arrows-clockwise"></i> Regenerate</button>
+            </div>
+            <div id="plan-warnings"></div>
+            <div id="weekly-schedule" class="schedule-grid"></div>
+        </section>
+
+        <!-- Today Plan Screen -->
+        <section id="today-plan" class="screen hidden">
+            <div class="header-action">
+                <h2>Today's Tasks</h2>
+                <div class="date-badge" id="today-date-badge"></div>
+            </div>
+            <div class="progress-container mb-4">
+                <div class="progress-text">Daily Progress <span id="today-progress-text">0%</span></div>
+                <div class="progress-bar"><div class="progress-fill" id="today-progress-fill"></div></div>
+            </div>
+            <div id="today-tasks" class="list-group"></div>
+        </section>
+
+        <!-- Focus Mode Screen -->
+        <section id="focus" class="screen hidden">
+            <div class="focus-header">
+                <button class="icon-btn" onclick="navigate('today-plan')"><i class="ph ph-arrow-left"></i></button>
+                <h3 id="focus-task-title">Chapter Section</h3>
+            </div>
+            <div class="focus-container card text-center">
+                <div class="focus-mode-label" id="focus-mode-label">FOCUS</div>
+
+                <div class="timer-ring-wrapper" id="timer-ring-wrapper">
+                    <svg class="timer-ring-svg" viewBox="0 0 230 230" xmlns="http://www.w3.org/2000/svg">
+                        <defs>
+                            <linearGradient id="ringGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+                                <stop offset="0%" style="stop-color:#8B5CF6"/>
+                                <stop offset="100%" style="stop-color:#C4B5FD"/>
+                            </linearGradient>
+                        </defs>
+                        <circle class="timer-ring-track" cx="115" cy="115" r="105"/>
+                        <circle class="timer-ring-fill" id="timer-ring-fill" cx="115" cy="115" r="105"/>
+                    </svg>
+                    <div class="timer-display" id="timer-display">45:00</div>
+                </div>
+
+                <div class="motivational-text" id="motivational-text">You've got this!</div>
+                <div class="break-suggestions hidden" id="break-suggestions"></div>
+
+                <div class="timer-controls">
+                    <button class="btn-primary" id="btn-timer-start" onclick="toggleTimer()">Start</button>
+                    <button class="btn-secondary" onclick="resetTimer()">Reset</button>
+                    <button class="btn-success" onclick="finishBlock()">Finish</button>
+                </div>
+            </div>
+        </section>
+
+        <!-- Notes / Quiz Screen -->
+        <section id="notes-quiz" class="screen hidden">
+            <div class="header-action">
+                <h2><i class="ph ph-pencil-line"></i> Section Review</h2>
+                <button class="icon-btn" onclick="navigate('today-plan')"><i class="ph ph-x"></i></button>
+            </div>
+            <div class="card mb-4">
+                <h3>Notes</h3>
+                <div class="form-group">
+                    <label>What I understood</label>
+                    <textarea id="note-understood" rows="2"></textarea>
+                </div>
+                <div class="form-group">
+                    <label>What confused me</label>
+                    <textarea id="note-confused" rows="2"></textarea>
+                </div>
+                <div class="form-group">
+                    <label>Key points</label>
+                    <textarea id="note-keypoints" rows="2"></textarea>
+                </div>
+                <div class="form-group">
+                    <label>Mistakes</label>
+                    <textarea id="note-mistakes" rows="2"></textarea>
+                </div>
+            </div>
+
+            <div class="card mb-4 bg-muted">
+                <div class="header-action">
+                    <h3>Quiz AI Prompt</h3>
+                    <button class="btn-secondary small" onclick="copyPrompt('quiz')"><i class="ph ph-copy"></i> Copy</button>
+                </div>
+                <pre class="prompt-box" id="prompt-quiz-text"></pre>
+            </div>
+
+            <div class="card">
+                <h3>Quiz Results</h3>
+                <div class="form-group">
+                    <label>Score (%)</label>
+                    <input type="number" id="quiz-score" min="0" max="100">
+                </div>
+                <button class="btn-primary w-full" onclick="saveSectionReview()">Save & Complete</button>
+            </div>
+        </section>
+
+        <!-- Weak Points Screen -->
+        <section id="weak-points" class="screen hidden">
+            <h2>Weak Points & Review</h2>
+            <p class="text-muted">Topics that scored below passing criteria.</p>
+            
+            <div class="card mb-4 bg-muted">
+                <div class="header-action">
+                    <h3>Diagnostic AI Prompt</h3>
+                    <button class="btn-secondary small" onclick="copyPrompt('diagnostic')"><i class="ph ph-copy"></i> Copy</button>
+                </div>
+                <pre class="prompt-box" id="prompt-diagnostic-text"></pre>
+            </div>
+
+            <div id="weak-points-list" class="list-group mt-4"></div>
+        </section>
+        
+        <!-- Add Chapter Modal -->
+        <div id="chapter-add-modal" class="modal hidden">
+            <div class="modal-content card" style="max-width:480px">
+                <div class="modal-header">
+                    <h3>Add Chapter</h3>
+                    <button class="icon-btn" onclick="closeAddChapterModal()"><i class="ph ph-x"></i></button>
+                </div>
+
+                <!-- Step 1: Name -->
+                <div class="form-group">
+                    <label>Chapter Name</label>
+                    <input type="text" id="new-chap-name" placeholder="e.g. Chapter 3: Neural Networks">
+                </div>
+
+                <!-- Step 2: File upload -->
+                <div class="form-group">
+                    <label>Upload Slides <span class="label-hint">— PDF or PPTX</span></label>
+                    <div id="file-drop-zone" class="file-drop-zone" onclick="document.getElementById('chapter-file-input').click()">
+                        <i class="ph ph-upload-simple file-drop-icon" id="file-drop-icon"></i>
+                        <div class="file-drop-label" id="file-drop-label">Drop PDF or PPTX here, or click to browse</div>
+                        <div class="file-drop-hint">Client-side only — nothing is uploaded</div>
+                    </div>
+                    <input type="file" id="chapter-file-input" accept=".pdf,.pptx" style="display:none"
+                           onchange="handleChapterFileUpload(this)">
+                </div>
+
+                <!-- Detected slide count (shown after analysis) -->
+                <div id="slide-count-row" class="hidden">
+                    <div class="detected-slides-row">
+                        <span class="detected-slides-label"><i class="ph ph-file-text"></i> Detected slides</span>
+                        <input type="number" id="new-chap-slides" min="1" class="detected-slides-input"
+                               oninput="onSlideCountInput()">
+                        <span class="detected-slides-hint">edit if wrong</span>
+                    </div>
+                </div>
+
+                <!-- Fallback: manual entry shown only on error -->
+                <div id="manual-slide-fallback" class="hidden">
+                    <div class="form-group" style="margin-top:0.5rem">
+                        <label>Slide Count <span class="label-hint">— enter manually</span></label>
+                        <input type="number" id="new-chap-slides-manual" min="1" placeholder="e.g. 48"
+                               oninput="onManualSlideInput()">
+                    </div>
+                </div>
+
+                <!-- Section Preview -->
+                <div id="chapter-analysis" class="hidden">
+                    <div class="analysis-header">
+                        <i class="ph ph-squares-four"></i> Section Preview
+                    </div>
+                    <div class="analysis-stats">
+                        <div class="stat-pill"><i class="ph ph-files"></i> <strong id="stat-slides">0</strong> slides</div>
+                        <div class="stat-pill"><i class="ph ph-stack"></i> <strong id="stat-blocks">0</strong> sections</div>
+                    </div>
+                    <label class="sections-label">
+                        Section Names <span class="label-hint">— click to rename</span>
+                    </label>
+                    <div id="sections-preview" class="sections-preview"></div>
+                </div>
+
+                <!-- Importance / Difficulty -->
+                <div class="form-row" style="margin-top:1rem">
+                    <div class="form-group" style="margin:0">
+                        <label>Importance (1–10)</label>
+                        <input type="number" id="new-chap-importance" value="5" min="1" max="10">
+                    </div>
+                    <div class="form-group" style="margin:0">
+                        <label>Difficulty (1–10)</label>
+                        <input type="number" id="new-chap-difficulty" value="5" min="1" max="10">
+                    </div>
+                </div>
+
+                <div class="modal-footer-btns">
+                    <button class="btn-secondary" onclick="closeAddChapterModal()">Cancel</button>
+                    <button class="btn-primary" id="confirm-add-chapter-btn" onclick="confirmAddChapter()" disabled>
+                        <i class="ph ph-plus-circle"></i> Add Chapter
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Global Prompts Modal -->
+        <div id="prompts-modal" class="modal hidden">
+            <div class="modal-content card">
+                <div class="modal-header">
+                    <h3>AI Prompts</h3>
+                    <button class="icon-btn" onclick="hideModal('prompts-modal')"><i class="ph ph-x"></i></button>
+                </div>
+                <div class="tabs mt-2">
+                    <button class="tab active" onclick="switchPromptTab('warmup')">Warm-up</button>
+                    <button class="tab" onclick="switchPromptTab('reviewday')">Review Day</button>
+                </div>
+                <div class="prompt-content mt-4">
+                    <pre class="prompt-box" id="global-prompt-text"></pre>
+                    <button class="btn-secondary w-full mt-2" onclick="copyGlobalPrompt()"><i class="ph ph-copy"></i> Copy Prompt</button>
+                </div>
+            </div>
+        </div>
+
+    </div>
+    <script src="script.js"></script>
+</body>
+</html>
