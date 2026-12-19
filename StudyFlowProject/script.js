@@ -1,8 +1,5 @@
-console.log('[StudyFlow] script.js loaded version AUTH_FIX_FINAL_1');
-
 // Supabase Configuration
-const SUPABASE_URL = 'https://qfltoobfrjprdgdahfed.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_mK4EXoF5jYoLL7HHNzkUCQ_aM1YJyfq';
+const { url: SUPABASE_URL, key: SUPABASE_KEY } = window.STUDYFLOW_CONFIG; // config.js
 
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 console.log('[StudyFlow] Supabase client initialized once');
@@ -473,7 +470,7 @@ function renderSubjects() {
             return `
             <div class="chapter-row">
                 <div class="chapter-row-info">
-                    <span class="chapter-row-name">${chap.name}</span>
+                    <span class="chapter-row-name">${_esc(chap.name)}</span>
                     <span class="chapter-row-meta">${chap.slides} slides · ${secCount} sections · Imp ${chap.importance} · Diff ${chap.difficulty}</span>
                 </div>
                 <div class="item-actions">
@@ -488,7 +485,7 @@ function renderSubjects() {
         div.innerHTML = `
             <div class="course-card-header">
                 <div class="course-card-title">
-                    <h3>${sub.name}</h3>
+                    <h3>${_esc(sub.name)}</h3>
                     <div class="course-card-meta">
                         <i class="ph ph-calendar-blank"></i> ${examStr}
                         ${urgencyTag}
@@ -658,7 +655,7 @@ function _showManualFallback() {
 
 async function _analyzePDF(file) {
     const buf = await file.arrayBuffer();
-    const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+    const pdf = await pdfjsLib.getDocument({ data: buf, isEvalSupported: false }).promise;
     return pdf.numPages;
 }
 
@@ -815,7 +812,7 @@ function renderChapterList() {
 
         div.innerHTML = `
             <div class="list-item-content">
-                <h4>${chap.name}</h4>
+                <h4>${_esc(chap.name)}</h4>
                 <div class="list-item-meta">
                     <span>${chap.blocksTotal} block${chap.blocksTotal !== 1 ? 's' : ''}</span>
                     <span>${chap.slides} slides</span>
@@ -1110,8 +1107,8 @@ function renderWeeklyPlan() {
             const sub = appData.subjects.find(s => s.id === t.subjectId);
             if(t.type === 'review') {
                 return `<div class="task-card" style="border-left-color: var(--accent)">
-                    <div class="task-title"><span class="badge review">Review</span> ${sub.name}</div>
-                    <span class="task-reason">${t.reason}</span>
+                    <div class="task-title"><span class="badge review">Review</span> ${_esc(sub.name)}</div>
+                    <span class="task-reason">${_esc(t.reason)}</span>
                 </div>`;
             } else {
                 const sec = appData.sections.find(s => s.id === t.sectionId);
@@ -1122,8 +1119,8 @@ function renderWeeklyPlan() {
 
                 const secLabel = sec.sectionName || `Block ${sec.blockNumber}`;
                 return `<div class="task-card">
-                    <div class="task-title">${statusBadge} ${chap.name} — ${secLabel}</div>
-                    <span class="task-reason">${t.reason}</span>
+                    <div class="task-title">${statusBadge} ${_esc(chap.name)} — ${_esc(secLabel)}</div>
+                    <span class="task-reason">${_esc(t.reason)}</span>
                 </div>`;
             }
         }).join('');
@@ -1162,8 +1159,8 @@ function renderTodayPlan() {
             list.innerHTML += `
                 <div class="list-item">
                     <div class="list-item-content">
-                        <h4><span class="badge review">Review Day</span> ${sub.name}</h4>
-                        <div class="list-item-meta">${t.reason}</div>
+                        <h4><span class="badge review">Review Day</span> ${_esc(sub.name)}</h4>
+                        <div class="list-item-meta">${_esc(t.reason)}</div>
                     </div>
                     <button class="btn-secondary" onclick="openGlobalPrompt('reviewday', '${sub.id}')">Prompts</button>
                 </div>
@@ -1173,8 +1170,7 @@ function renderTodayPlan() {
             const chap = appData.chapters.find(c => c.id === sec.chapterId);
             
             const secLabel = sec.sectionName || `Block ${sec.blockNumber}`;
-            const focusTitle = `${chap.name}: ${secLabel}`.replace(/'/g, '&#39;');
-            let btnHtml = `<button class="btn-primary" onclick="startFocus('${sec.id}', '${focusTitle}')"><i class="ph ph-play"></i> Start</button>`;
+            let btnHtml = `<button class="btn-primary" onclick="startFocus('${sec.id}')"><i class="ph ph-play"></i> Start</button>`;
             if(sec.status === 'passed') {
                 completedCount++;
                 btnHtml = `<button class="btn-success disabled" disabled><i class="ph ph-check"></i> Done</button>`;
@@ -1185,9 +1181,9 @@ function renderTodayPlan() {
             list.innerHTML += `
                 <div class="list-item">
                     <div class="list-item-content">
-                        <h4>${chap.name} <span class="text-muted" style="font-weight:400">— ${secLabel}</span></h4>
+                        <h4>${_esc(chap.name)} <span class="text-muted" style="font-weight:400">— ${_esc(secLabel)}</span></h4>
                         <div class="list-item-meta">
-                            <span class="badge">${sub.name}</span>
+                            <span class="badge">${_esc(sub.name)}</span>
                             ${sec.slideStart ? `<span>Slides ${sec.slideStart}–${sec.slideEnd}</span>` : ''}
                         </div>
                     </div>
@@ -1223,7 +1219,10 @@ function rescheduleSkippedTasks(todayIso) {
 }
 
 // --- FOCUS TIMER ---
-function startFocus(sectionId, title) {
+function startFocus(sectionId) {
+    const section = appData.sections.find(s => s.id === sectionId);
+    const chapter = appData.chapters.find(c => c.id === section.chapterId);
+    const title = `${chapter.name}: ${section.sectionName || `Block ${section.blockNumber}`}`;
     currentFocusSection = sectionId;
     document.getElementById('focus-task-title').textContent = title;
     
@@ -1420,7 +1419,7 @@ function renderWeakPoints() {
         list.innerHTML += `
             <div class="list-item">
                 <div class="list-item-content">
-                    <h4>${chap.name} (Block ${sec.blockNumber})</h4>
+                    <h4>${_esc(chap.name)} (Block ${sec.blockNumber})</h4>
                     <div class="list-item-meta">Score was: ${sec.score}%</div>
                 </div>
                 <button class="btn-secondary small" onclick="viewDiagnosticPrompt('${wp.id}')">Diagnostic AI</button>
