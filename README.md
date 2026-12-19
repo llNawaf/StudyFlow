@@ -1,56 +1,70 @@
 # StudyFlow
 
-![JavaScript](https://img.shields.io/badge/JavaScript-ES2020-F7DF1E?logo=javascript&logoColor=black)
-![Supabase](https://img.shields.io/badge/Supabase-Auth%20%2B%20Postgres-3FCF8E?logo=supabase&logoColor=white)
-
-A study planner for university exams. You add courses, exam dates and lecture slides; it splits each chapter into sections, schedules them across the coming days, and brings back the ones you score poorly on.
+Give it your courses, exam dates and lecture slides, and it tells you what to study today.
 
 Live: <https://study-flow-six-iota.vercel.app>
 
 ![Weekly plan](docs/images/weekly-plan.png)
 
-| Courses and chapters | Today's tasks |
+| Today | Courses |
 | --- | --- |
-| ![Courses](docs/images/courses.png) | ![Today](docs/images/today.png) |
+| ![Today's sections](docs/images/today.png) | ![Courses and chapters](docs/images/courses.png) |
 
-| Slide count read from an uploaded file | Sign in |
+| Slides are counted in the browser | On a phone |
 | --- | --- |
-| ![Slide analysis](docs/images/slide-analysis.png) | ![Sign in](docs/images/login.png) |
+| ![Slide analysis](docs/images/slide-analysis.png) | <img src="docs/images/phone-today.png" width="260" alt="Today view on a phone with a bottom tab bar"> |
 
-The screenshots were taken from a local run with a synthetic account and generated slide files.
+Screenshots are from a local run with a made-up account and generated slide files.
 
-## What it does
+## How the plan is built
 
-- Reads the page or slide count of a PDF or PPTX in the browser; the file is not uploaded.
-- Splits a chapter into named sections and builds a day-by-day plan from the hours you have. Sections are ordered by a weighted score of course priority, exam urgency, chapter importance and difficulty.
-- Runs a focus timer per section, then records a quiz score. A score below the pass mark adds the section to a weak-points review list.
-- Generates study prompts you can copy into an AI assistant. The app itself calls no AI service.
-- Syncs your data to your account.
+1. A PDF or PPTX is opened in the browser only to count its pages, then split into two to four sections.
+2. Each pending section gets a score from course priority, how close the exam is, chapter importance and difficulty.
+3. Days are filled from the highest score down, up to the number of focus blocks your hours allow (six at most).
+4. The day before an exam is reserved for revision. Nothing is scheduled after an exam, and anything that does not fit is reported instead of hidden.
+5. You work through a section with a focus timer, then enter a quiz score. Below 70 (75 in A+ mode) it goes on the review list until you pass it.
 
-## Architecture
+The app also writes quiz and revision prompts you can paste into an AI assistant. It does not call any AI service itself.
+
+## Structure
+
+Plain HTML, CSS and JavaScript with no build step. Supabase provides sign-in and storage, and each account's plan is one JSON row.
 
 ```mermaid
 flowchart LR
-    B[Browser: HTML, CSS, JavaScript] -->|sign up, sign in| A[Supabase Auth]
-    B -->|one JSON document per user| D[(Postgres: user_study_data)]
-    D --- R[Row Level Security: auth.uid = user_id]
-    B -.->|parsed locally| F[PDF / PPTX files]
+    UI[script.js: screens, timer, account] --> P[planner.js: scheduling rules]
+    UI -->|sign up, sign in, password reset| A[Supabase Auth]
+    UI -->|load and save one row| D[(user_study_data)]
+    D --- R[Row level security: own row only]
 ```
 
-There is no application server. Access control is done by the database policies in [`supabase_setup.sql`](StudyFlowProject/supabase_setup.sql): each user can select, insert, update and delete only their own row. I checked this on a local Supabase stack with two accounts: the second could not read, change or delete the first one's row, or insert a row in its name.
+`planner.js` has no DOM or network access, so its rules are tested directly in Node. The table and its policies are in [`supabase/migrations`](supabase/migrations/20260101000000_setup.sql).
 
-## Run it
+## Run it locally
 
-1. Create a Supabase project and run `StudyFlowProject/supabase_setup.sql` in its SQL editor.
-2. Put your project URL and publishable key in `StudyFlowProject/config.js`. A publishable key is designed to be public; never put a secret or `service_role` key here.
-3. Serve the folder:
+Needs Docker, the [Supabase CLI](https://supabase.com/docs/guides/local-development), Node 20+ and Python 3.
 
 ```bash
-cd StudyFlowProject
-python3 -m http.server 8000
+supabase start      # database, auth and a local mail inbox
+npm install
+npm start           # http://127.0.0.1:8765
 ```
+
+`StudyFlowProject/config.js` points at the hosted project. To use the local stack, put the URL and publishable key from `supabase status` there. A publishable key is meant to be public; never put a secret or `service_role` key in this file.
+
+## Tests
+
+```bash
+npm test                        # planning rules
+npx playwright install chromium
+npm run test:e2e                # browser journeys against the local stack
+```
+
+The browser tests cover the full study loop, password reset, a failed save, two accounts sharing one browser, the timer in a throttled tab, markup in course names, and the phone layout.
 
 ## Limitations
 
-- No automated tests or build step; libraries load from CDNs.
-- The plan is a heuristic, not a measure of how well you will remember anything.
+- The score is a heuristic. It has not been evaluated against learning outcomes.
+- A plan is stored as one document, so two devices editing at once means the last save wins.
+- It needs a connection; there is no offline mode.
+- Libraries load from public CDNs, pinned by version and integrity hash (the PDF worker is pinned by version only).

@@ -1,29 +1,26 @@
-// Supabase Configuration
 const { url: SUPABASE_URL, key: SUPABASE_KEY } = window.STUDYFLOW_CONFIG; // config.js
 
+// Read before the client is created: it consumes the hash of a password-reset link.
+let passwordRecovery = /type=recovery/.test(window.location.hash);
+let linkFailed = /[#&]error_code=/.test(window.location.hash);
+
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-console.log('[StudyFlow] Supabase client initialized once');
 
-let currentUser = null;
-let syncTimeout = null;
-let currentAuthView = 'landing'; // 'landing' | 'login' | 'register' | 'forgot'
-
-// Auth load guards — prevents concurrent loadUserData calls and duplicate listener
-let authInitialized = false;
-let hasAuthStarted = false;
-let isLoadingUserData = false;
-let userDataLoadPromise = null;
-let isSigningIn = false;
-
-// Data Model
-let appData = {
+const emptyData = () => ({
     settings: null,
     subjects: [], // { id, name, examDate, priority, type }
     chapters: [], // { id, subjectId, name, slides, importance, difficulty, blocksTotal }
-    sections: [], // { id, chapterId, blockNumber, status: 'pending'|'passed'|'failed', notes: {}, score: 0 }
-    plan: [], // { id, sectionId, dayOffset, dateStr, reason, type: 'study'|'review' }
-    weakPoints: [] // { sectionId, diagnosticPrompt }
-};
+    sections: [], // { id, chapterId, blockNumber, sectionName, status: 'pending'|'passed'|'failed', notes, score }
+    plan: [],     // { id, sectionId, subjectId, dayOffset, dateStr, reason, type: 'study'|'review' }
+    weakPoints: [], // { id, sectionId, prompt }
+    warnings: []
+});
+
+let currentUser = null;
+let appData = emptyData();
+let dataLoaded = false;   // false until the cloud copy was read; nothing is written before that
+let syncTimeout = null;
+let unsaved = false;
 
 // State
 let currentFocusSection = null;
@@ -41,300 +38,175 @@ let analyzerSlideCount = 0;
 let currentCourseId = null;
 
 // Initialize
-document.addEventListener('DOMContentLoaded', async () => {
-    console.log('[StudyFlow] DOMContentLoaded');
-
+document.addEventListener('DOMContentLoaded', () => {
     if (typeof pdfjsLib !== 'undefined') {
         pdfjsLib.GlobalWorkerOptions.workerSrc =
             'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     }
+    document.getElementById('auth-signin-btn').addEventListener('click', () => navigate('login'));
+    document.getElementById('auth-register-btn').addEventListener('click', () => navigate('register'));
+    document.addEventListener('visibilitychange', () => { if (document.hidden) flushSync(); });
 
-    // Wire auth landing buttons AFTER DOM is ready
-    const signinBtn = document.getElementById('auth-signin-btn');
-    const registerBtn = document.getElementById('auth-register-btn');
-
-    if (signinBtn) {
-        signinBtn.addEventListener('click', () => {
-            navigate('login');
-        });
-    } else {
-        console.error('[StudyFlow] auth-signin-btn not found');
-    }
-
-    if (registerBtn) {
-        registerBtn.addEventListener('click', () => {
-            console.log('[StudyFlow] Create Account clicked');
-            navigate('register');
-        });
-    } else {
-        console.error('[StudyFlow] auth-register-btn not found');
-    }
-
-    await initAuth();
+    // Supabase advises against awaiting its own calls inside this callback, hence the timeout.
+    supabaseClient.auth.onAuthStateChange((event, session) => {
+        setTimeout(() => handleAuthEvent(event, session), 0);
+    });
 });
 
-async function initAuth() {
-    if (hasAuthStarted) {
-        console.log('[StudyFlow] initAuth ignored — already started');
+async function handleAuthEvent(event, session) {
+    if (event === 'PASSWORD_RECOVERY') passwordRecovery = true;
+
+    if (event === 'SIGNED_OUT' || !session?.user) {
+        if (event !== 'SIGNED_OUT' && event !== 'INITIAL_SESSION') return;
+        forgetUser();
+        if (!linkFailed) {
+            navigate('auth-screen');
+            return;
+        }
+        linkFailed = false;
+        history.replaceState(null, '', window.location.pathname);
+        navigate('forgot-password');
+        _showAuthMsg('forgot-error', 'That link is invalid or has expired. Request a new one.', 'error');
         return;
     }
-    hasAuthStarted = true;
-    authInitialized = true;
-    console.log('[StudyFlow] initAuth started');
 
-    navigate('auth-screen');
-
-    try {
-        const { data, error } = await supabaseClient.auth.getSession();
-
-        if (error) {
-            console.error('[StudyFlow] initAuth getSession error', error);
-        }
-
-        const session = data?.session;
-
-        if (session?.user) {
-            console.log('[StudyFlow] initAuth session found', session.user.id);
-            currentUser = session.user;
-            await loadUserData(currentUser);
-            console.log('[StudyFlow] initAuth navigating to app');
-            navigateToApp();
-            return;
-        }
-
-        console.log('[StudyFlow] initAuth no session');
-        currentUser = null;
-        navigateToAuthScreen();
-
-    } catch (err) {
-        console.error('[StudyFlow] initAuth failed', err);
-        currentUser = null;
-        navigateToAuthScreen();
-
-    } finally {
-        isSigningIn = false;
-        isLoadingUserData = false;
-        userDataLoadPromise = null;
-        resetLoginButtonIfExists();
-        console.log('[StudyFlow] initAuth finished');
+    // Token refreshes and returning to the tab must not move the user off their current screen.
+    if (currentUser?.id === session.user.id) {
+        currentUser = session.user;
+        if (passwordRecovery) navigate('reset-password');
+        return;
     }
 
-    // --- Single onAuthStateChange listener for ongoing events ---
-    supabaseClient.auth.onAuthStateChange(async (event, session) => {
-        console.log('[StudyFlow] auth event:', event, '| has session:', !!session);
+    currentUser = session.user;
+    navigate('loading');
+    await loadUserData();
+    if (passwordRecovery) navigate('reset-password');
+    else navigateToApp();
+}
 
-        if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
-            if (!session?.user) return;
-
-            if (currentUser && !isLoadingUserData && !userDataLoadPromise) {
-                console.log('[StudyFlow] user already loaded, forcing navigation');
-                navigateToApp();
-                resetLoginButtonIfExists();
-                return;
-            }
-
-            if (!currentUser) {
-                currentUser = session.user;
-                console.log('[StudyFlow] currentUser set:', currentUser.id);
-            }
-
-            if (!isLoadingUserData) {
-                await loadUserData(currentUser);
-            } else if (userDataLoadPromise) {
-                console.log('[StudyFlow] awaiting existing loadUserData promise');
-                await userDataLoadPromise;
-            }
-
-            navigateToApp();
-            resetLoginButtonIfExists();
-            return;
-        }
-
-        if (event === 'SIGNED_OUT') {
-            currentUser = null;
-            isSigningIn = false;
-            isLoadingUserData = false;
-            userDataLoadPromise = null;
-            appData = { settings: null, subjects: [], chapters: [], sections: [], plan: [], weakPoints: [] };
-            localStorage.removeItem('studyFlowData');
-            navigateToAuthScreen();
-        }
-    });
+function forgetUser() {
+    if (currentUser) localStorage.removeItem(cacheKey());
+    clearTimeout(syncTimeout);
+    stopTimer();
+    stopMotivRotation();
+    stopBreakSuggestions();
+    currentUser = null;
+    currentFocusSection = null;
+    appData = emptyData();
+    dataLoaded = false;
+    unsaved = false;
+    document.getElementById('sync-banner').classList.add('hidden');
 }
 
 // --- STATE MANAGEMENT ---
+// The browser copy is kept per account, so one person never sees or uploads another's data.
+function cacheKey() {
+    return `studyFlowData:${currentUser.id}`;
+}
+
 function saveState() {
-    console.log('[StudyFlow] saveState called');
-    localStorage.setItem('studyFlowData', JSON.stringify(appData));
-    if (currentUser) debouncedSync();
-}
-
-function loadState() {
-    const saved = localStorage.getItem('studyFlowData');
-    if (saved) {
-        appData = JSON.parse(saved);
-    }
-}
-
-function debouncedSync() {
+    if (!currentUser || !dataLoaded) return;
+    localStorage.setItem(cacheKey(), JSON.stringify(appData));
+    unsaved = true;
     clearTimeout(syncTimeout);
-    syncTimeout = setTimeout(() => syncToSupabase(), 600);
+    syncTimeout = setTimeout(syncToSupabase, 600);
 }
 
 async function syncToSupabase() {
-    if (!currentUser) return;
-    console.log('[StudyFlow] Saving to Supabase');
-    try {
-        const { error } = await supabaseClient
-            .from('user_study_data')
-            .upsert({
-                user_id: currentUser.id,
-                username: currentUser.user_metadata?.username || currentUser.email?.split('@')[0] || '',
-                data: appData,
-                updated_at: new Date().toISOString()
-            }, { onConflict: 'user_id' });
-        if (error) throw error;
-        console.log('[StudyFlow] Supabase save success');
-    } catch (err) {
-        console.warn('[StudyFlow] Supabase save error:', err);
+    if (!currentUser || !dataLoaded) return false;
+    clearTimeout(syncTimeout);
+    const sent = JSON.stringify(appData);
+    const { error } = await supabaseClient.from('user_study_data').upsert({
+        user_id: currentUser.id,
+        username: currentUser.user_metadata?.username || currentUser.email?.split('@')[0] || '',
+        data: JSON.parse(sent),
+        updated_at: new Date().toISOString()
+    }, { onConflict: 'user_id' });
+    if (error) {
+        console.warn('Saving failed:', error.message);
+        showSyncBanner('Your latest changes are not saved online yet.', 'Retry', syncToSupabase);
+        return false;
     }
+    unsaved = sent !== JSON.stringify(appData);
+    document.getElementById('sync-banner').classList.add('hidden');
+    return true;
 }
 
-async function loadUserData(user) {
-    if (!user?.id) return;
+async function flushSync() {
+    return unsaved ? syncToSupabase() : true;
+}
 
-    if (isLoadingUserData && userDataLoadPromise) {
-        console.log('[StudyFlow] loadUserData already running, awaiting existing promise');
-        return userDataLoadPromise;
+function showSyncBanner(message, actionLabel, action) {
+    const banner = document.getElementById('sync-banner');
+    banner.querySelector('span').textContent = message;
+    const button = banner.querySelector('button');
+    button.textContent = actionLabel;
+    button.onclick = action;
+    banner.classList.remove('hidden');
+}
+
+async function loadUserData() {
+    // Data cached by earlier versions was not tied to an account.
+    localStorage.removeItem('studyFlowData');
+    localStorage.removeItem('studyFlowWarnings');
+
+    const { data: row, error } = await supabaseClient
+        .from('user_study_data')
+        .select('data')
+        .eq('user_id', currentUser.id)
+        .maybeSingle();
+    if (!currentUser) return; // signed out while loading
+
+    if (error) {
+        console.warn('Loading failed:', error.message);
+        // Show the last copy, but never write it over data we could not read.
+        dataLoaded = false;
+        const cached = localStorage.getItem(cacheKey());
+        appData = { ...emptyData(), ...(cached ? JSON.parse(cached) : {}) };
+        showSyncBanner('Could not reach the server. Changes are not being saved.', 'Try again', async () => {
+            await loadUserData();
+            navigateToApp();
+        });
+        return;
     }
 
-    isLoadingUserData = true;
-    console.log('[StudyFlow] loadUserData started');
-
-    userDataLoadPromise = (async () => {
-        try {
-            const { data: row, error } = await supabaseClient
-                .from('user_study_data')
-                .select('data, username, updated_at')
-                .eq('user_id', user.id)
-                .maybeSingle();
-
-            if (error) throw error;
-
-            if (!row) {
-                const localRaw = localStorage.getItem('studyFlowData');
-                appData = localRaw
-                    ? JSON.parse(localRaw)
-                    : { settings: null, subjects: [], chapters: [], sections: [], plan: [], weakPoints: [] };
-
-                await supabaseClient.from('user_study_data').upsert({
-                    user_id: user.id,
-                    username: user.user_metadata?.username || user.email?.split('@')[0] || '',
-                    data: appData,
-                    updated_at: new Date().toISOString()
-                }, { onConflict: 'user_id' });
-            } else {
-                const d = row.data || {};
-                appData = {
-                    settings:   d.settings   ?? null,
-                    subjects:   d.subjects   ?? [],
-                    chapters:   d.chapters   ?? [],
-                    sections:   d.sections   ?? [],
-                    plan:       d.plan       ?? [],
-                    weakPoints: d.weakPoints ?? []
-                };
-                localStorage.setItem('studyFlowData', JSON.stringify(appData));
-            }
-
-            console.log('[StudyFlow] loadUserData finished');
-        } catch (err) {
-            console.error('[StudyFlow] loadUserData error', err);
-            const saved = localStorage.getItem('studyFlowData');
-            if (saved) appData = JSON.parse(saved);
-        }
-    })();
-
-    try {
-        await userDataLoadPromise;
-    } finally {
-        isLoadingUserData = false;
-        userDataLoadPromise = null;
-    }
+    appData = { ...emptyData(), ...(row?.data || {}) };
+    dataLoaded = true;
+    localStorage.setItem(cacheKey(), JSON.stringify(appData));
+    document.getElementById('sync-banner').classList.add('hidden');
 }
 
 function navigateToApp() {
-    console.log('[StudyFlow] navigateToApp called');
-    if (appData.settings && appData.plan.length > 0) {
-        navigate('today-plan');
-    } else if (appData.settings) {
-        navigate('subjects');
-    } else {
-        navigate('landing');
-    }
-}
-
-function navigateToAuthScreen() {
-    console.log('[StudyFlow] navigateToAuthScreen called');
-    currentAuthView = 'landing';
-    navigate('auth-screen');
+    if (appData.settings && appData.plan.length > 0) navigate('today-plan');
+    else if (appData.settings) navigate('subjects');
+    else navigate('landing');
 }
 
 function setLoginButtonLoading(isLoading) {
     const btn = document.getElementById('login-submit-btn');
-    if (!btn) return;
-    if (isLoading) {
-        btn._origLabel = btn._origLabel || btn.innerHTML;
-        btn.disabled = true;
-        btn.innerHTML = '<i class="ph ph-circle-notch spin"></i> Signing in…';
-    } else {
-        btn.disabled = false;
-        btn.innerHTML = btn._origLabel || 'Sign In';
-        btn._origLabel = null;
-    }
-}
-
-function resetLoginButtonIfExists() {
-    setLoginButtonLoading(false);
+    btn.disabled = isLoading;
+    btn.innerHTML = isLoading ? '<i class="ph ph-circle-notch spin"></i> Signing in…' : 'Sign In';
 }
 
 // --- NAVIGATION ---
-const AUTH_SCREENS = ['auth-screen', 'login', 'register', 'forgot-password'];
+const AUTH_SCREENS = ['loading', 'auth-screen', 'login', 'register', 'forgot-password'];
+const BARE_SCREENS = [...AUTH_SCREENS, 'reset-password', 'landing', 'setup'];
+const NAV_FOR_SCREEN = { 'today-plan': 'today-plan', 'weekly-plan': 'weekly-plan', subjects: 'subjects', chapters: 'subjects', 'weak-points': 'weak-points' };
 
 function navigate(screenId) {
-    // Guard: redirect unauthenticated users away from app screens
-    if (!AUTH_SCREENS.includes(screenId) && !currentUser) {
-        navigate('auth-screen');
-        return;
-    }
+    // Guard: app screens need a signed-in user.
+    if (!AUTH_SCREENS.includes(screenId) && !currentUser) screenId = 'auth-screen';
 
-    // Track which auth sub-view is active so INITIAL_SESSION can't override user intent
-    if (screenId === 'login')            currentAuthView = 'login';
-    else if (screenId === 'register')    currentAuthView = 'register';
-    else if (screenId === 'forgot-password') currentAuthView = 'forgot';
-    else if (screenId === 'auth-screen') currentAuthView = 'landing';
+    document.querySelectorAll('.screen').forEach(el => el.classList.toggle('hidden', el.id !== screenId));
+    document.getElementById('top-nav').classList.toggle('hidden', BARE_SCREENS.includes(screenId));
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+        const active = btn.dataset.screen === NAV_FOR_SCREEN[screenId];
+        btn.classList.toggle('active', active);
+        if (active) btn.setAttribute('aria-current', 'page');
+        else btn.removeAttribute('aria-current');
+    });
+    window.scrollTo(0, 0);
 
-    const target = document.getElementById(screenId);
-    if (!target) {
-        console.error('[StudyFlow] navigate: element not found →', screenId);
-        return;
-    }
-    document.querySelectorAll('.screen').forEach(s => s.classList.add('hidden'));
-    target.classList.remove('hidden');
-
-    // Top Nav visibility
-    const nav = document.getElementById('top-nav');
-    if ([...AUTH_SCREENS, 'landing', 'setup'].includes(screenId)) {
-        nav.classList.add('hidden');
-    } else {
-        nav.classList.remove('hidden');
-        // Update nav active state
-        document.querySelectorAll('.nav-btn').forEach(btn => btn.classList.remove('active'));
-        const btnMap = { 'today-plan': 0, 'weekly-plan': 1, 'subjects': 2, 'chapters': 2, 'weak-points': 3 };
-        const idx = btnMap[screenId];
-        if (idx !== undefined) document.querySelectorAll('.nav-btn')[idx].classList.add('active');
-    }
-
-    // Screen specific logic
     if (screenId === 'subjects') renderSubjects();
     if (screenId === 'chapters') renderChaptersScreen();
     if (screenId === 'weekly-plan') renderWeeklyPlan();
@@ -457,8 +329,7 @@ function renderSubjects() {
         // Exam date formatting + urgency
         const examDate   = new Date(sub.examDate + 'T00:00:00');
         const examStr    = examDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-        const today      = new Date(); today.setHours(0,0,0,0);
-        const diffDays   = Math.ceil((examDate - today) / 86400000);
+        const diffDays   = Planner.daysBetween(Planner.dateKey(), sub.examDate);
         const urgencyClass = diffDays <= 3 ? 'urgent' : diffDays <= 7 ? 'review' : '';
         const urgencyTag   = diffDays > 0
             ? `<span class="badge ${urgencyClass}">${diffDays}d left</span>`
@@ -705,18 +576,7 @@ function _updateAnalysisPreview(slideCount) {
 }
 
 function _generateSections(totalSlides) {
-    const count = totalSlides <= 34 ? 2 : totalSlides <= 70 ? 3 : 4;
-    const base  = Math.floor(totalSlides / count);
-    const extra = totalSlides % count; // first `extra` sections get one more slide
-    const sections = [];
-    let start = 1;
-    for (let i = 0; i < count; i++) {
-        const size = base + (i < extra ? 1 : 0);
-        const end  = start + size - 1;
-        sections.push({ blockNumber: i + 1, sectionName: `Section ${i + 1}`, slideStart: start, slideEnd: end });
-        start = end + 1;
-    }
-    return sections;
+    return Planner.splitIntoSections(totalSlides);
 }
 
 function _renderSectionsPreview(sections) {
@@ -745,7 +605,7 @@ function confirmAddChapter() {
     if (!name) { document.getElementById('new-chap-name').focus(); return; }
 
     const subjectId = currentCourseId;
-    if (!subjectId) { alert('Please open a course first.'); return; }
+    if (!subjectId) { showToast('Open a course first.', 'error'); return; }
 
     const rawSlides  = parseInt(document.getElementById('new-chap-slides').value) || 0;
     const importance = parseInt(document.getElementById('new-chap-importance').value) || 5;
@@ -895,128 +755,15 @@ function handleEditChapter(e) {
     autoRegenerate();
 }
 
-// --- SMART PLANNER ALGORITHM ---
-function getBlockDuration() {
-    const focusBlock = appData.settings?.focusBlock || '45-10';
-    return parseInt(focusBlock.split('-')[0]);
-}
-
+// --- PLANNER (rules live in planner.js) ---
 function generatePlan(noNavigate = false) {
-    if(appData.subjects.length === 0 || appData.chapters.length === 0) {
-        if (!noNavigate) alert("Please add subjects and chapters first.");
+    if (appData.subjects.length === 0 || appData.chapters.length === 0) {
+        if (!noNavigate) showToast('Add a course and a chapter first.', 'error');
         return;
     }
-
-    appData.plan = []; // reset plan
-
-    const settings = appData.settings || { days: 7, hours: 4, focusBlock: '45-10', targetMode: 'strong' };
-    const blockMins = getBlockDuration();
-    const blocksPerDay = Math.floor((settings.hours * 60) / blockMins);
-    const maxBlocksPerDay = Math.min(blocksPerDay, 6); // Max 4-6 blocks per day rule
-    const totalDays = settings.days;
-
-    let pendingSections = appData.sections.filter(s => s.status === 'pending');
-    
-    // Score sections
-    const todayStr = new Date().toISOString().split('T')[0];
-    const scoredSections = pendingSections.map(sec => {
-        const chap = appData.chapters.find(c => c.id === sec.chapterId);
-        const sub = appData.subjects.find(s => s.id === chap.subjectId);
-        
-        // Days until exam
-        const examDate = new Date(sub.examDate);
-        const today = new Date();
-        const diffTime = examDate - today;
-        const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-        
-        // Urgency: 10 if exam is today, 1 if exam is far away
-        let urgency = 10 - diffDays;
-        if(urgency < 1) urgency = 1;
-        if(urgency > 10) urgency = 10;
-        
-        // Effective Priority = 0.6 * priority + 0.4 * urgency + small difficulty bump
-        const score = (0.6 * sub.priority) + (0.4 * urgency) + (0.1 * chap.difficulty) + (0.1 * chap.importance);
-        
-        return { section: sec, chap, sub, score, diffDays, examDateStr: sub.examDate };
-    });
-
-    // Sort by score descending
-    scoredSections.sort((a, b) => b.score - a.score);
-
-    let planImpossible = false;
-    let warnings = [];
-
-    // Distribute sections across days
-    for (let dayOffset = 0; dayOffset < totalDays; dayOffset++) {
-        let currentDate = new Date();
-        currentDate.setDate(currentDate.getDate() + dayOffset);
-        const currentIsoDate = currentDate.toISOString().split('T')[0];
-
-        let dayBlocks = 0;
-        
-        // Check if tomorrow is an exam for any subject
-        let reviewSubjects = appData.subjects.filter(sub => {
-            const exDate = new Date(sub.examDate);
-            const tmrw = new Date(currentDate);
-            tmrw.setDate(tmrw.getDate() + 1);
-            return exDate.toISOString().split('T')[0] === tmrw.toISOString().split('T')[0];
-        });
-
-        if (reviewSubjects.length > 0) {
-            // It's a review day! No new tasks allowed.
-            reviewSubjects.forEach(sub => {
-                if(dayBlocks < maxBlocksPerDay) {
-                    appData.plan.push({
-                        id: 'plan_' + Date.now() + Math.random(),
-                        sectionId: null, // Review task
-                        subjectId: sub.id,
-                        dayOffset,
-                        dateStr: currentIsoDate,
-                        type: 'review',
-                        reason: `Exam is tomorrow! Protect this day for final ${sub.name} revision.`
-                    });
-                    dayBlocks++;
-                }
-            });
-            continue; // Skip adding new study blocks for this day
-        }
-
-        // Add regular study blocks
-        for (let i = 0; i < scoredSections.length; i++) {
-            if (dayBlocks >= maxBlocksPerDay) break;
-            
-            let item = scoredSections[i];
-            if (!item.planned) {
-                // Determine reason
-                let reason = `High priority chapter (${item.chap.importance}/10) & hard difficulty.`;
-                if(item.diffDays <= 3) reason = `Exam is in ${item.diffDays} days! ` + reason;
-
-                appData.plan.push({
-                    id: 'plan_' + Date.now() + Math.random(),
-                    sectionId: item.section.id,
-                    subjectId: item.sub.id,
-                    dayOffset,
-                    dateStr: currentIsoDate,
-                    type: 'study',
-                    reason: reason
-                });
-                item.planned = true;
-                dayBlocks++;
-            }
-        }
-    }
-
-    const unplanned = scoredSections.filter(s => !s.planned);
-    if(unplanned.length > 0) {
-        warnings.push(`Warning: ${unplanned.length} sections could not be fit into your schedule based on your daily capacity. Consider increasing study hours.`);
-    }
-
-    if(warnings.length > 0) {
-        localStorage.setItem('studyFlowWarnings', JSON.stringify(warnings));
-    } else {
-        localStorage.removeItem('studyFlowWarnings');
-    }
-
+    const { plan, warnings } = Planner.buildPlan(appData);
+    appData.plan = plan;
+    appData.warnings = warnings;
     saveState();
     if (!noNavigate) navigate('weekly-plan');
 }
@@ -1067,6 +814,7 @@ function triggerRegenerate() {
 function autoRegenerate() {
     if (appData.subjects.length === 0 || appData.chapters.length === 0) {
         appData.plan = [];
+        appData.warnings = [];
         saveState();
         return;
     }
@@ -1076,175 +824,153 @@ function autoRegenerate() {
 }
 
 // --- WEEKLY PLAN ---
+const shortDate = key => new Date(key + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+const sectionLabel = sec => sec.sectionName || `Block ${sec.blockNumber}`;
+
+function taskParts(task) {
+    const sub = appData.subjects.find(s => s.id === task.subjectId);
+    const sec = task.sectionId && appData.sections.find(s => s.id === task.sectionId);
+    const chap = sec && appData.chapters.find(c => c.id === sec.chapterId);
+    return { sub, sec, chap };
+}
+
 function renderWeeklyPlan() {
-    const warnings = JSON.parse(localStorage.getItem('studyFlowWarnings') || '[]');
-    const warnContainer = document.getElementById('plan-warnings');
-    warnContainer.innerHTML = '';
-    if (warnings.length > 0) {
-        warnings.forEach(w => {
-            warnContainer.innerHTML += `<div class="plan-warning">${w}</div>`;
-        });
-    }
+    document.getElementById('plan-warnings').innerHTML =
+        (appData.warnings || []).map(w => `<div class="plan-warning">${_esc(w)}</div>`).join('');
 
-    const grid = document.getElementById('weekly-schedule');
-    grid.innerHTML = '';
-
-    // Group by dayOffset
-    const grouped = {};
-    appData.plan.forEach(task => {
-        if(!grouped[task.dayOffset]) grouped[task.dayOffset] = [];
-        grouped[task.dayOffset].push(task);
-    });
-
-    const planDays = appData.settings?.days || 7;
-    for(let i=0; i<planDays; i++) {
-        const tasks = grouped[i] || [];
-        const d = new Date();
-        d.setDate(d.getDate() + i);
-        const dateStr = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-        
-        let tasksHtml = tasks.map(t => {
-            const sub = appData.subjects.find(s => s.id === t.subjectId);
-            if(t.type === 'review') {
-                return `<div class="task-card" style="border-left-color: var(--accent)">
+    const today = Planner.dateKey();
+    const days = appData.settings?.days || 7;
+    const cards = [];
+    for (let i = 0; i < days; i++) {
+        const key = Planner.addDays(today, i);
+        const tasks = appData.plan.filter(t => t.dateStr === key).map(t => {
+            const { sub, sec, chap } = taskParts(t);
+            if (!sub || (t.type === 'study' && !chap)) return '';
+            if (t.type === 'review') {
+                return `<div class="task-card review-task">
                     <div class="task-title"><span class="badge review">Review</span> ${_esc(sub.name)}</div>
                     <span class="task-reason">${_esc(t.reason)}</span>
                 </div>`;
-            } else {
-                const sec = appData.sections.find(s => s.id === t.sectionId);
-                const chap = appData.chapters.find(c => c.id === sec.chapterId);
-                let statusBadge = '';
-                if(sec.status === 'passed') statusBadge = '<span class="badge success">Done</span>';
-                if(sec.status === 'failed') statusBadge = '<span class="badge urgent">Weak</span>';
-
-                const secLabel = sec.sectionName || `Block ${sec.blockNumber}`;
-                return `<div class="task-card">
-                    <div class="task-title">${statusBadge} ${_esc(chap.name)} — ${_esc(secLabel)}</div>
-                    <span class="task-reason">${_esc(t.reason)}</span>
-                </div>`;
             }
+            const badge = sec.status === 'passed' ? '<span class="badge success">Done</span>'
+                : sec.status === 'failed' ? '<span class="badge urgent">Weak</span>' : '';
+            return `<div class="task-card">
+                <div class="task-title">${badge} ${_esc(chap.name)} — ${_esc(sectionLabel(sec))}</div>
+                <span class="task-reason">${_esc(t.reason)}</span>
+            </div>`;
         }).join('');
-
-        if(tasks.length === 0) tasksHtml = '<span class="text-muted text-sm">No tasks. Rest day!</span>';
-
-        grid.innerHTML += `
+        cards.push(`
             <div class="day-card">
                 <div class="day-header">
-                    <h3>Day ${i+1}</h3>
-                    <span class="text-muted text-sm">${dateStr}</span>
+                    <h3>${i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : `Day ${i + 1}`}</h3>
+                    <span class="text-muted text-sm">${shortDate(key)}</span>
                 </div>
-                <div class="day-tasks">${tasksHtml}</div>
-            </div>
-        `;
+                <div class="day-tasks">${tasks || '<span class="text-muted text-sm">Nothing planned.</span>'}</div>
+            </div>`);
     }
+    document.getElementById('weekly-schedule').innerHTML = cards.join('');
 }
 
 // --- TODAY PLAN ---
 function renderTodayPlan() {
-    const todayIso = new Date().toISOString().split('T')[0];
-    document.getElementById('today-date-badge').textContent = new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-    
-    // Check if tasks from previous days were skipped
-    rescheduleSkippedTasks(todayIso);
+    const today = Planner.dateKey();
+    document.getElementById('today-date-badge').textContent = shortDate(today);
+    if (Planner.carryOver(appData, today)) saveState();
 
-    const todayTasks = appData.plan.filter(t => t.dateStr === todayIso);
-    const list = document.getElementById('today-tasks');
-    list.innerHTML = '';
+    const tasks = appData.plan.filter(t => t.dateStr === today);
+    let done = 0;
+    let studyCount = 0;
 
-    let completedCount = 0;
-
-    todayTasks.forEach(t => {
-        const sub = appData.subjects.find(s => s.id === t.subjectId);
-        if(t.type === 'review') {
-            list.innerHTML += `
-                <div class="list-item">
-                    <div class="list-item-content">
-                        <h4><span class="badge review">Review Day</span> ${_esc(sub.name)}</h4>
-                        <div class="list-item-meta">${_esc(t.reason)}</div>
-                    </div>
-                    <button class="btn-secondary" onclick="openGlobalPrompt('reviewday', '${sub.id}')">Prompts</button>
+    const rows = tasks.map(t => {
+        const { sub, sec, chap } = taskParts(t);
+        if (!sub || (t.type === 'study' && !chap)) return '';
+        if (t.type === 'review') {
+            return `<div class="list-item">
+                <div class="list-item-content">
+                    <h4><span class="badge review">Review Day</span> ${_esc(sub.name)}</h4>
+                    <div class="list-item-meta">${_esc(t.reason)}</div>
                 </div>
-            `;
-        } else {
-            const sec = appData.sections.find(s => s.id === t.sectionId);
-            const chap = appData.chapters.find(c => c.id === sec.chapterId);
-            
-            const secLabel = sec.sectionName || `Block ${sec.blockNumber}`;
-            let btnHtml = `<button class="btn-primary" onclick="startFocus('${sec.id}')"><i class="ph ph-play"></i> Start</button>`;
-            if(sec.status === 'passed') {
-                completedCount++;
-                btnHtml = `<button class="btn-success disabled" disabled><i class="ph ph-check"></i> Done</button>`;
-            } else if (sec.status === 'failed') {
-                btnHtml = `<button class="btn-secondary" onclick="reviewWeakPoint('${sec.id}')">Review Weakness</button>`;
-            }
-
-            list.innerHTML += `
-                <div class="list-item">
-                    <div class="list-item-content">
-                        <h4>${_esc(chap.name)} <span class="text-muted" style="font-weight:400">— ${_esc(secLabel)}</span></h4>
-                        <div class="list-item-meta">
-                            <span class="badge">${_esc(sub.name)}</span>
-                            ${sec.slideStart ? `<span>Slides ${sec.slideStart}–${sec.slideEnd}</span>` : ''}
-                        </div>
-                    </div>
-                    ${btnHtml}
+                <button class="btn-secondary" onclick="openGlobalPrompt('reviewday', '${sub.id}')">Prompts</button>
+            </div>`;
+        }
+        studyCount++;
+        let button = `<button class="btn-primary" onclick="startFocus('${sec.id}')"><i class="ph ph-play"></i> Start</button>`;
+        if (sec.status === 'passed') {
+            done++;
+            button = '<button class="btn-success disabled" disabled><i class="ph ph-check"></i> Done</button>';
+        } else if (sec.status === 'failed') {
+            button = `<button class="btn-secondary" onclick="reviewWeakPoint('${sec.id}')">Review Weakness</button>`;
+        }
+        return `<div class="list-item">
+            <div class="list-item-content">
+                <h4>${_esc(chap.name)} <span class="text-muted" style="font-weight:400">— ${_esc(sectionLabel(sec))}</span></h4>
+                <div class="list-item-meta">
+                    <span class="badge">${_esc(sub.name)}</span>
+                    ${sec.slideStart ? `<span>Slides ${sec.slideStart}–${sec.slideEnd}</span>` : ''}
                 </div>
-            `;
-        }
-    });
+            </div>
+            ${button}
+        </div>`;
+    }).join('');
 
-    if(todayTasks.length === 0) {
-        list.innerHTML = `<div class="card text-center"><h3 class="text-muted">No tasks today!</h3><p>Enjoy your rest day or generate a new plan.</p></div>`;
-    }
+    document.getElementById('today-tasks').innerHTML = rows || `
+        <div class="empty-state">
+            <i class="ph ph-coffee"></i>
+            <p>Nothing planned for today.</p>
+            <button class="btn-secondary" onclick="navigate('subjects')">Go to courses</button>
+        </div>`;
 
-    const progressPct = todayTasks.length > 0 ? Math.round((completedCount / todayTasks.filter(t => t.type==='study').length) * 100) : 0;
-    document.getElementById('today-progress-fill').style.width = `${progressPct || 0}%`;
-    document.getElementById('today-progress-text').textContent = `${progressPct || 0}%`;
-}
-
-// Reschedule: move pending tasks from past dates to today
-function rescheduleSkippedTasks(todayIso) {
-    let changed = false;
-    appData.plan.forEach(t => {
-        if(t.dateStr < todayIso && t.type === 'study') {
-            const sec = appData.sections.find(s => s.id === t.sectionId);
-            if(sec && sec.status === 'pending') {
-                t.dateStr = todayIso;
-                t.reason = "Rescheduled from a previous day.";
-                changed = true;
-            }
-        }
-    });
-    if(changed) saveState();
+    const percent = studyCount ? Math.round((done / studyCount) * 100) : 0;
+    document.getElementById('today-progress-fill').style.width = `${percent}%`;
+    document.getElementById('today-progress-text').textContent = `${done} of ${studyCount} done`;
 }
 
 // --- FOCUS TIMER ---
+let timerEndsAt = 0;
+
+const focusSeconds = () => parseInt(appData.settings.focusBlock.split('-')[0], 10) * 60;
+const breakSeconds = () => parseInt(appData.settings.focusBlock.split('-')[1], 10) * 60;
+
+function setPhase(phase) {
+    const isBreak = phase === 'BREAK';
+    const label = document.getElementById('focus-mode-label');
+    label.textContent = phase;
+    label.style.color = isBreak ? 'var(--success)' : '';
+    timeRemaining = isBreak ? breakSeconds() : focusSeconds();
+    totalTimerDuration = timeRemaining;
+    document.getElementById('motivational-text').classList.toggle('hidden', isBreak);
+    document.getElementById('break-suggestions').classList.toggle('hidden', !isBreak);
+    updateTimerDisplay();
+}
+
+function stopTimer() {
+    clearInterval(timerInterval);
+    timerState = 'stopped';
+    const button = document.getElementById('btn-timer-start');
+    if (button) button.textContent = 'Start';
+    document.getElementById('timer-ring-wrapper')?.classList.remove('running');
+}
+
 function startFocus(sectionId) {
+    // Returning to a block that is already running keeps its time.
+    if (sectionId === currentFocusSection && timerState !== 'stopped') {
+        navigate('focus');
+        return;
+    }
     const section = appData.sections.find(s => s.id === sectionId);
     const chapter = appData.chapters.find(c => c.id === section.chapterId);
-    const title = `${chapter.name}: ${section.sectionName || `Block ${section.blockNumber}`}`;
+    stopTimer();
+    stopBreakSuggestions();
     currentFocusSection = sectionId;
-    document.getElementById('focus-task-title').textContent = title;
-    
-    // Set time based on settings
-    const focusMins = parseInt(appData.settings.focusBlock.split('-')[0]);
-    timeRemaining = focusMins * 60;
-    totalTimerDuration = timeRemaining;
-    updateTimerDisplay();
-    
-    // A+ Mode motivation
-    let motivs = ["You're on track!", "Deep breaths. Let's focus.", "One block closer to your goal."];
-    if(appData.settings.targetMode === 'aplus') {
-        motivs = ["A+ Mode Active: Give it 100%!", "Push your limits. Excellence is a habit.", "No distractions. Pure focus."];
-    }
-    document.getElementById('motivational-text').textContent = motivs[Math.floor(Math.random()*motivs.length)];
+    document.getElementById('focus-task-title').textContent = `${chapter.name}: ${sectionLabel(section)}`;
 
-    document.getElementById('focus-mode-label').textContent = "FOCUS";
-    document.getElementById('focus-mode-label').style.color = "";
+    const quotes = appData.settings.targetMode === 'aplus' ? APLUS_QUOTES : FOCUS_QUOTES;
+    document.getElementById('motivational-text').textContent = quotes[Math.floor(Math.random() * quotes.length)];
 
     navigate('focus');
     initTimerRing();
-    startMotivRotation(motivs);
+    setPhase('FOCUS');
+    startMotivRotation(quotes);
 }
 
 function updateTimerDisplay() {
@@ -1255,83 +981,48 @@ function updateTimerDisplay() {
 }
 
 function toggleTimer() {
-    const btn = document.getElementById('btn-timer-start');
-    if (timerState === 'stopped' || timerState === 'paused') {
-        timerState = 'running';
-        btn.textContent = 'Pause';
-        document.getElementById('timer-ring-wrapper').classList.add('running');
-        timerInterval = setInterval(() => {
-            timeRemaining--;
-            updateTimerDisplay();
-            if (timeRemaining <= 0) {
-                clearInterval(timerInterval);
-                handleTimerComplete();
-            }
-        }, 1000);
-    } else {
-        timerState = 'paused';
-        btn.textContent = 'Resume';
-        document.getElementById('timer-ring-wrapper').classList.remove('running');
+    const button = document.getElementById('btn-timer-start');
+    if (timerState === 'running') {
         clearInterval(timerInterval);
+        timeRemaining = Math.max(0, Math.round((timerEndsAt - Date.now()) / 1000));
+        timerState = 'paused';
+        button.textContent = 'Resume';
+        document.getElementById('timer-ring-wrapper').classList.remove('running');
+        return;
     }
+    // Background tabs throttle intervals, so the remaining time comes from the clock.
+    timerEndsAt = Date.now() + timeRemaining * 1000;
+    timerState = 'running';
+    button.textContent = 'Pause';
+    document.getElementById('timer-ring-wrapper').classList.add('running');
+    timerInterval = setInterval(() => {
+        timeRemaining = Math.max(0, Math.round((timerEndsAt - Date.now()) / 1000));
+        updateTimerDisplay();
+        if (timeRemaining === 0) handleTimerComplete();
+    }, 250);
 }
 
 function resetTimer() {
-    clearInterval(timerInterval);
-    timerState = 'stopped';
-    document.getElementById('btn-timer-start').textContent = 'Start';
-    
-    if(document.getElementById('focus-mode-label').textContent === 'BREAK') {
-        const breakMins = parseInt(appData.settings.focusBlock.split('-')[1]);
-        timeRemaining = breakMins * 60;
-    } else {
-        const focusMins = parseInt(appData.settings.focusBlock.split('-')[0]);
-        timeRemaining = focusMins * 60;
-    }
-    totalTimerDuration = timeRemaining;
-    document.getElementById('timer-ring-wrapper').classList.remove('running');
-    updateTimerDisplay();
+    stopTimer();
+    setPhase(document.getElementById('focus-mode-label').textContent);
 }
 
 function handleTimerComplete() {
-    timerState = 'stopped';
-    document.getElementById('btn-timer-start').textContent = 'Start';
-    
-    // Play sound (optional) - omitted for pure HTML simplicity without assets
-    
-    document.getElementById('timer-ring-wrapper').classList.remove('running');
-
+    stopTimer();
     if (document.getElementById('focus-mode-label').textContent === 'FOCUS') {
-        // Switch to Break
-        const breakMins = parseInt(appData.settings.focusBlock.split('-')[1]);
-        timeRemaining = breakMins * 60;
-        totalTimerDuration = timeRemaining;
-        document.getElementById('focus-mode-label').textContent = "BREAK";
-        document.getElementById('focus-mode-label').style.color = "var(--success)";
-        // hide motiv text, show break suggestions
         stopMotivRotation();
-        document.getElementById('motivational-text').classList.add('hidden');
-        document.getElementById('break-suggestions').classList.remove('hidden');
+        setPhase('BREAK');
         startBreakSuggestions();
-        updateTimerDisplay();
+        showToast('Focus block finished. Take your break.');
     } else {
-        // Break is over
-        stopBreakSuggestions();
-        document.getElementById('break-suggestions').classList.add('hidden');
-        document.getElementById('motivational-text').classList.remove('hidden');
         finishBlock();
     }
 }
 
 function finishBlock() {
-    clearInterval(timerInterval);
-    timerState = 'stopped';
-    document.getElementById('btn-timer-start').textContent = 'Start';
-    document.getElementById('timer-ring-wrapper').classList.remove('running');
+    stopTimer();
     stopMotivRotation();
     stopBreakSuggestions();
-    document.getElementById('break-suggestions').classList.add('hidden');
-    document.getElementById('motivational-text').classList.remove('hidden');
     openNotesQuiz();
 }
 
@@ -1345,7 +1036,7 @@ function openNotesQuiz() {
     let prompt = `You are testing a university student.
 Course: ${sub.name}
 Chapter: ${chap.name}
-Section: Block ${sec.blockNumber}
+Section: ${sectionLabel(sec)}${sec.slideStart ? ` (slides ${sec.slideStart}–${sec.slideEnd})` : ''}
 
 Rules:
 - Ask 5 MCQ questions one by one. Wait for answers. No answers shown immediately.
@@ -1370,75 +1061,65 @@ Rules:
 }
 
 function saveSectionReview() {
-    const sec = appData.sections.find(s => s.id === currentFocusSection);
-    const score = parseInt(document.getElementById('quiz-score').value) || 0;
-    
-    sec.notes = {
+    const score = Planner.parseScore(document.getElementById('quiz-score').value);
+    if (score === null) {
+        showToast('Enter your quiz score as a whole number from 0 to 100.', 'error');
+        document.getElementById('quiz-score').focus();
+        return;
+    }
+    const notes = {
         understood: document.getElementById('note-understood').value,
         confused: document.getElementById('note-confused').value,
         keypoints: document.getElementById('note-keypoints').value,
         mistakes: document.getElementById('note-mistakes').value,
     };
-    sec.score = score;
-
-    const passScore = appData.settings.targetMode === 'aplus' ? 75 : 70;
-    
-    if (score >= passScore) {
-        sec.status = 'passed';
-        blocksCompletedToday++;
-        if(blocksCompletedToday >= 3) {
-            alert("Great job! You've completed 3 blocks today. Consider taking a longer break.");
-        }
-    } else {
-        sec.status = 'failed';
-        
-        // Add to weak points
-        const chap = appData.chapters.find(c => c.id === sec.chapterId);
-        const sub = appData.subjects.find(s => s.id === chap.subjectId);
-        
-        appData.weakPoints.push({
-            id: 'wp_' + Date.now(),
-            sectionId: sec.id,
-            prompt: `Identify only weak concepts regarding "${chap.name}" in "${sub.name}" and fix them step by step. I struggled with: ${sec.notes.confused}. Do not re-explain everything.`
-        });
-    }
-
+    const passed = Planner.recordReview(appData, currentFocusSection, score, notes);
     saveState();
     navigate('today-plan');
+
+    if (!passed) {
+        showToast('Saved. This section is now on your Review list.', 'error');
+        return;
+    }
+    blocksCompletedToday++;
+    showToast(blocksCompletedToday >= 3 ? `${blocksCompletedToday} blocks done today. Consider a longer break.` : 'Section passed.');
 }
 
 // --- WEAK POINTS & REVIEW ---
 function renderWeakPoints() {
-    const list = document.getElementById('weak-points-list');
-    list.innerHTML = '';
-
-    appData.weakPoints.forEach(wp => {
+    const rows = appData.weakPoints.map(wp => {
         const sec = appData.sections.find(s => s.id === wp.sectionId);
-        const chap = appData.chapters.find(c => c.id === sec.chapterId);
-        
-        list.innerHTML += `
-            <div class="list-item">
-                <div class="list-item-content">
-                    <h4>${_esc(chap.name)} (Block ${sec.blockNumber})</h4>
-                    <div class="list-item-meta">Score was: ${sec.score}%</div>
-                </div>
-                <button class="btn-secondary small" onclick="viewDiagnosticPrompt('${wp.id}')">Diagnostic AI</button>
+        const chap = sec && appData.chapters.find(c => c.id === sec.chapterId);
+        if (!chap) return '';
+        return `<div class="list-item">
+            <div class="list-item-content">
+                <h4>${_esc(chap.name)} — ${_esc(sectionLabel(sec))}</h4>
+                <div class="list-item-meta">Last score: ${Number(sec.score)}%</div>
             </div>
-        `;
-    });
+            <div class="list-item-actions">
+                <button class="btn-secondary small" onclick="viewDiagnosticPrompt('${wp.id}')">Diagnostic AI</button>
+                <button class="btn-primary small" onclick="startFocus('${sec.id}')">Retake</button>
+            </div>
+        </div>`;
+    }).join('');
 
-    if(appData.weakPoints.length === 0) {
-        list.innerHTML = `<p class="text-center text-muted">No weak points found. Great job!</p>`;
-        document.getElementById('prompt-diagnostic-text').textContent = "No weak points yet.";
-    } else {
-        document.getElementById('prompt-diagnostic-text').textContent = "Select a topic below to generate its diagnostic prompt.";
-    }
+    document.getElementById('weak-points-list').innerHTML = rows ||
+        '<div class="empty-state"><i class="ph ph-check-circle"></i><p>No weak points.</p></div>';
+    document.getElementById('diagnostic-card').classList.toggle('hidden', !rows);
+    document.getElementById('prompt-diagnostic-text').textContent = 'Choose a topic below to see its diagnostic prompt.';
 }
 
 function viewDiagnosticPrompt(wpId) {
     const wp = appData.weakPoints.find(w => w.id === wpId);
+    if (!wp) return;
     document.getElementById('prompt-diagnostic-text').textContent = wp.prompt;
     window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function reviewWeakPoint(sectionId) {
+    navigate('weak-points');
+    const wp = appData.weakPoints.find(w => w.sectionId === sectionId);
+    if (wp) viewDiagnosticPrompt(wp.id);
 }
 
 // --- GLOBAL PROMPTS ---
@@ -1466,63 +1147,23 @@ function switchPromptTab(type) {
 }
 
 // --- AUTH ---
+// Navigation after signing in or out is handled by handleAuthEvent.
 async function handleLogin(event) {
     event.preventDefault();
-    console.log('[StudyFlow] Sign In clicked');
-
-    if (isSigningIn) {
-        console.log('[StudyFlow] Sign In ignored — already signing in');
-        return;
-    }
-
-    isSigningIn = true;
     setLoginButtonLoading(true);
     _clearAuthMsg('login-error');
-
-    try {
-        console.log('[StudyFlow] Sign In started before Supabase call');
-
-        const email = document.getElementById('login-email').value.trim();
-        const password = document.getElementById('login-password').value;
-
-        const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
-
-        console.log('[StudyFlow] Sign In Supabase response received', {
-            hasUser: !!data?.user,
-            hasSession: !!data?.session,
-            hasError: !!error
-        });
-
-        if (error) {
-            console.error('[StudyFlow] Sign In error', error);
-            _showAuthMsg('login-error', error.message, 'error');
-            return;
-        }
-
-        if (data?.user) {
-            currentUser = data.user;
-            await loadUserData(currentUser);
-            navigateToApp();
-            return;
-        }
-
-        console.warn('[StudyFlow] Sign In returned no user and no error');
-
-    } catch (err) {
-        console.error('[StudyFlow] Sign In failed', err);
-        _showAuthMsg('login-error', err.message || 'Sign in failed. Please try again.', 'error');
-
-    } finally {
-        isSigningIn = false;
-        setLoginButtonLoading(false);
-        console.log('[StudyFlow] Sign In finished finally');
-    }
+    const { error } = await supabaseClient.auth.signInWithPassword({
+        email: document.getElementById('login-email').value.trim(),
+        password: document.getElementById('login-password').value
+    });
+    setLoginButtonLoading(false);
+    if (error) _showAuthMsg('login-error', error.message, 'error');
+    else event.target.reset();
 }
 
 async function handleRegister(e) {
     e.preventDefault();
     const btn = document.getElementById('reg-submit-btn');
-    const origLabel = btn.innerHTML;
     btn.disabled = true;
     btn.innerHTML = '<i class="ph ph-circle-notch spin"></i> Creating account…';
     _clearAuthMsg('register-error');
@@ -1533,25 +1174,16 @@ async function handleRegister(e) {
         options: { data: { username: document.getElementById('reg-username').value.trim() } }
     });
 
-    if (error) {
-        btn.disabled = false;
-        btn.innerHTML = origLabel;
-        _showAuthMsg('register-error', error.message, 'error');
-        return;
-    }
-
-    if (!data.session) {
-        btn.disabled = false;
-        btn.innerHTML = origLabel;
-        _showAuthMsg('register-error', 'Check your email to confirm your account, then sign in.', 'error');
-    }
-    // On success with session, onAuthStateChange SIGNED_IN handles navigation
+    btn.disabled = false;
+    btn.textContent = 'Create Account';
+    if (error) _showAuthMsg('register-error', error.message, 'error');
+    else if (!data.session) _showAuthMsg('register-error', 'Check your email to confirm your account, then sign in.', 'success');
+    else e.target.reset();
 }
 
 async function handleForgotPassword(e) {
     e.preventDefault();
     const btn = document.getElementById('forgot-submit-btn');
-    const origLabel = btn.innerHTML;
     btn.disabled = true;
     btn.innerHTML = '<i class="ph ph-circle-notch spin"></i> Sending…';
     _clearAuthMsg('forgot-error');
@@ -1563,8 +1195,7 @@ async function handleForgotPassword(e) {
     );
 
     btn.disabled = false;
-    btn.innerHTML = origLabel;
-
+    btn.textContent = 'Send Reset Link';
     if (error) {
         _showAuthMsg('forgot-error', error.message, 'error');
     } else {
@@ -1573,9 +1204,34 @@ async function handleForgotPassword(e) {
     }
 }
 
+async function handleNewPassword(e) {
+    e.preventDefault();
+    const password = document.getElementById('new-password').value;
+    _clearAuthMsg('new-password-error');
+    if (!Object.values(checkPasswordStrength(password)).every(Boolean)) {
+        _showAuthMsg('new-password-error', 'Use 8+ characters with upper and lower case letters, a number and a symbol.', 'error');
+        return;
+    }
+    if (password !== document.getElementById('new-password-confirm').value) {
+        _showAuthMsg('new-password-error', 'Passwords do not match.', 'error');
+        return;
+    }
+    const { error } = await supabaseClient.auth.updateUser({ password });
+    if (error) {
+        _showAuthMsg('new-password-error', error.message, 'error');
+        return;
+    }
+    passwordRecovery = false;
+    history.replaceState(null, '', window.location.pathname);
+    e.target.reset();
+    showToast('Password changed.');
+    navigateToApp();
+}
+
 async function handleLogout() {
+    const saved = await flushSync();
+    if (!saved && !confirm('Your latest changes are not saved online. Sign out anyway?')) return;
     await supabaseClient.auth.signOut();
-    // onAuthStateChange SIGNED_OUT handles clearing data and navigation
 }
 
 function _showAuthMsg(id, msg, type) {
@@ -1655,35 +1311,26 @@ function togglePasswordVisibility(inputId, btn) {
 }
 
 // --- UTILS ---
-function copyPrompt(type) {
-    const text = document.getElementById(`prompt-${type}-text`).textContent;
-    navigator.clipboard.writeText(text).then(() => {
-        alert("Prompt copied to clipboard!");
-    });
+function copyText(elementId) {
+    const text = document.getElementById(elementId).textContent;
+    navigator.clipboard.writeText(text).then(
+        () => showToast('Prompt copied.'),
+        () => showToast('Copying was blocked. Select the text and copy it manually.', 'error'));
 }
-
-function copyGlobalPrompt() {
-    const text = document.getElementById(`global-prompt-text`).textContent;
-    navigator.clipboard.writeText(text).then(() => {
-        alert("Prompt copied to clipboard!");
-    });
-}
+const copyPrompt = type => copyText(`prompt-${type}-text`);
+const copyGlobalPrompt = () => copyText('global-prompt-text');
 
 async function resetAllData() {
     if (!confirm('This will delete all your study data. Your account will remain.\n\nContinue?')) return;
-    appData = { settings: null, subjects: [], chapters: [], sections: [], plan: [], weakPoints: [] };
-    localStorage.removeItem('studyFlowData');
-    localStorage.removeItem('studyFlowWarnings');
-    if (currentUser) {
-        await supabaseClient
-            .from('user_study_data')
-            .upsert({
-                user_id: currentUser.id,
-                username: currentUser.user_metadata?.username || currentUser.email?.split('@')[0] || '',
-                data: {},
-                updated_at: new Date().toISOString()
-            }, { onConflict: 'user_id' });
+    if (!dataLoaded) {
+        showToast('Cannot reset while the server is unreachable.', 'error');
+        return;
     }
+    stopTimer();
+    appData = emptyData();
+    saveState();
+    const saved = await flushSync();
+    showToast(saved ? 'All study data deleted.' : 'Could not delete the online copy yet.', saved ? 'success' : 'error');
     navigate('landing');
 }
 
