@@ -42,7 +42,7 @@ There is no application server. Access control is done by the database policies 
 ## Run it
 
 1. Create a Supabase project and run `StudyFlowProject/supabase_setup.sql` in its SQL editor.
-2. Put your project URL and publishable key at the top of `StudyFlowProject/script.js`. A publishable key is designed to be public; never put a secret or `service_role` key here.
+2. Put your project URL and publishable key in `StudyFlowProject/config.js`. A publishable key is designed to be public; never put a secret or `service_role` key here.
 3. Serve the folder:
 
 ```bash
