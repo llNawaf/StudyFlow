@@ -2,15 +2,18 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#0F0F1A">
+    <meta name="description" content="Plan exam revision from your lecture slides.">
     <title>StudyFlow</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <script src="https://unpkg.com/@phosphor-icons/web"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.2/src/regular/style.css" integrity="sha384-6p9AefaqUhEVheRlj1mpAkbngHXy9mbYMrIdcIt4Jlc9lOLIablJq3bBsLOjGwZ7" crossorigin="anonymous">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.2/src/fill/style.css" integrity="sha384-pPVoXE8ft+zxKtxIDDI7SfTK6y95NHm4qa+hKEg/hs8VkjW5IP+9/dGOPCbDpUPl" crossorigin="anonymous">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" integrity="sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.min.js" integrity="sha384-V+KTTH5qFQ2FKXkwDJbJkd5KhuoOBeWMCGwL6IS/ahG129RyLqS6OGJVfo2DPCyJ" crossorigin="anonymous"></script>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -24,29 +27,34 @@
                     <span>StudyFlow</span>
                 </div>
                 <div class="nav-links">
-                    <button onclick="navigate('today-plan')" class="nav-btn"><i class="ph ph-calendar-check"></i> Today</button>
-                    <button onclick="navigate('weekly-plan')" class="nav-btn"><i class="ph ph-calendar-blank"></i> Week</button>
-                    <button onclick="navigate('subjects')" class="nav-btn"><i class="ph ph-graduation-cap"></i> Courses</button>
-                    <button onclick="navigate('weak-points')" class="nav-btn"><i class="ph ph-target"></i> Review</button>
+                    <button onclick="navigate('today-plan')" class="nav-btn" data-screen="today-plan"><i class="ph ph-calendar-check"></i> Today</button>
+                    <button onclick="navigate('weekly-plan')" class="nav-btn" data-screen="weekly-plan"><i class="ph ph-calendar-blank"></i> Week</button>
+                    <button onclick="navigate('subjects')" class="nav-btn" data-screen="subjects"><i class="ph ph-graduation-cap"></i> Courses</button>
+                    <button onclick="navigate('weak-points')" class="nav-btn" data-screen="weak-points"><i class="ph ph-target"></i> Review</button>
                 </div>
                 <div class="nav-actions">
-                    <button onclick="resetAllData()" class="nav-reset-btn" title="Reset all data">
+                    <button onclick="resetAllData()" class="nav-reset-btn" title="Reset all data" aria-label="Reset all data">
                         <i class="ph ph-trash-simple"></i>
                     </button>
-                    <button onclick="handleLogout()" class="nav-logout-btn" title="Sign out">
+                    <button onclick="handleLogout()" class="nav-logout-btn" title="Sign out" aria-label="Sign out">
                         <i class="ph ph-sign-out"></i>
                     </button>
                 </div>
             </div>
         </nav>
-        <div id="toast" class="toast hidden"></div>
+        <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+        <div id="sync-banner" class="sync-banner hidden" role="alert"><span></span><button type="button" class="btn-secondary small"></button></div>
 
         <!-- Auth Landing Screen -->
-        <section id="auth-screen" class="screen">
+        <section id="loading" class="screen">
+            <div class="loading-state" role="status"><i class="ph ph-circle-notch spin"></i><p>Loading your plan…</p></div>
+        </section>
+
+        <section id="auth-screen" class="screen hidden">
             <div class="auth-hero">
                 <div class="logo-large"><i class="ph ph-books"></i></div>
                 <h1>StudyFlow</h1>
-                <p class="tagline">Plan smarter. Study better. Aim for A+.</p>
+                <p class="tagline">Turn your lecture slides into a day-by-day revision plan.</p>
                 <div class="auth-hero-actions">
                     <button id="auth-signin-btn" class="btn-primary w-full">Sign In</button>
                     <button id="auth-register-btn" class="btn-secondary w-full">Create Account</button>
@@ -64,7 +72,7 @@
                 <h2 class="auth-title">Welcome back</h2>
                 <form id="login-form" onsubmit="handleLogin(event)">
                     <div class="form-group">
-                        <label>Email</label>
+                        <label for="login-email">Email</label>
                         <input type="email" id="login-email" placeholder="you@example.com" required autocomplete="email">
                     </div>
                     <div class="form-group">
@@ -97,11 +105,11 @@
                 <h2 class="auth-title">Create account</h2>
                 <form id="register-form" onsubmit="handleRegister(event)">
                     <div class="form-group">
-                        <label>Username</label>
+                        <label for="reg-username">Username</label>
                         <input type="text" id="reg-username" placeholder="Your name" required autocomplete="username" oninput="validateRegisterForm()">
                     </div>
                     <div class="form-group">
-                        <label>Email</label>
+                        <label for="reg-email">Email</label>
                         <input type="email" id="reg-email" placeholder="you@example.com" required autocomplete="email" oninput="validateRegisterForm()">
                     </div>
                     <div class="form-group">
@@ -150,7 +158,7 @@
                 <p class="text-muted" style="margin-bottom:1.5rem;font-size:0.9rem">Enter your email and we'll send you a reset link.</p>
                 <form id="forgot-form" onsubmit="handleForgotPassword(event)">
                     <div class="form-group">
-                        <label>Email</label>
+                        <label for="forgot-email">Email</label>
                         <input type="email" id="forgot-email" placeholder="you@example.com" required autocomplete="email">
                     </div>
                     <div id="forgot-error" class="auth-error hidden"></div>
@@ -166,11 +174,30 @@
         </section>
 
         <!-- Landing Screen -->
+        <section id="reset-password" class="screen hidden">
+            <div class="auth-card">
+                <h2 class="auth-title">Choose a new password</h2>
+                <form id="new-password-form" onsubmit="handleNewPassword(event)">
+                    <div class="form-group">
+                        <label for="new-password">New password</label>
+                        <input type="password" id="new-password" required minlength="8" autocomplete="new-password">
+                    </div>
+                    <div class="form-group">
+                        <label for="new-password-confirm">Repeat it</label>
+                        <input type="password" id="new-password-confirm" required autocomplete="new-password">
+                    </div>
+                    <p class="text-muted text-sm">8+ characters with upper and lower case letters, a number and a symbol.</p>
+                    <div id="new-password-error" class="hidden"></div>
+                    <button type="submit" class="btn-primary w-full">Save password</button>
+                </form>
+            </div>
+        </section>
+
         <section id="landing" class="screen hidden">
             <div class="hero">
                 <div class="logo-large"><i class="ph ph-books"></i></div>
                 <h1>StudyFlow</h1>
-                <p class="tagline">Plan smarter. Study better. Aim for A+.</p>
+                <p class="tagline">Turn your lecture slides into a day-by-day revision plan.</p>
                 <button class="btn-primary large" onclick="navigate('setup')">Create Weekly Plan <i class="ph ph-arrow-right"></i></button>
             </div>
         </section>
@@ -242,24 +269,24 @@
             <div class="modal-content card">
                 <div class="modal-header">
                     <h3 id="subject-modal-title">Add Course</h3>
-                    <button class="icon-btn" onclick="hideModal('subject-modal')"><i class="ph ph-x"></i></button>
+                    <button class="icon-btn" aria-label="Close" onclick="hideModal('subject-modal')"><i class="ph ph-x"></i></button>
                 </div>
                 <form id="subject-form" onsubmit="handleSaveSubject(event)">
                     <input type="hidden" id="edit-subject-id" value="">
                     <div class="form-group">
-                        <label>Course Name</label>
+                        <label for="subject-name">Course Name</label>
                         <input type="text" id="subject-name" placeholder="e.g. Calculus I" required>
                     </div>
                     <div class="form-group">
-                        <label>Exam Date</label>
+                        <label for="exam-date">Exam Date</label>
                         <input type="date" id="exam-date" required>
                     </div>
                     <div class="form-group">
-                        <label>Priority (1-10)</label>
+                        <label for="subject-priority">Priority (1-10)</label>
                         <input type="number" id="subject-priority" min="1" max="10" value="5" required>
                     </div>
                     <div class="form-group">
-                        <label>Subject Type</label>
+                        <label for="subject-type">Subject Type</label>
                         <select id="subject-type">
                             <option value="Memorization">Memorization</option>
                             <option value="Problem Solving">Problem Solving</option>
@@ -277,24 +304,24 @@
             <div class="modal-content card">
                 <div class="modal-header">
                     <h3>Edit Chapter</h3>
-                    <button class="icon-btn" onclick="hideModal('chapter-modal')"><i class="ph ph-x"></i></button>
+                    <button class="icon-btn" aria-label="Close" onclick="hideModal('chapter-modal')"><i class="ph ph-x"></i></button>
                 </div>
                 <form id="chapter-edit-form" onsubmit="handleEditChapter(event)">
                     <input type="hidden" id="edit-chapter-id" value="">
                     <div class="form-group">
-                        <label>Chapter Name</label>
+                        <label for="edit-chapter-name">Chapter Name</label>
                         <input type="text" id="edit-chapter-name" required>
                     </div>
                     <div class="form-group">
-                        <label>Slides</label>
+                        <label for="edit-chapter-slides">Slides</label>
                         <input type="number" id="edit-chapter-slides" min="1" required>
                     </div>
                     <div class="form-group">
-                        <label>Importance (1-10)</label>
+                        <label for="edit-chapter-importance">Importance (1-10)</label>
                         <input type="number" id="edit-chapter-importance" min="1" max="10" required>
                     </div>
                     <div class="form-group">
-                        <label>Difficulty (1-10)</label>
+                        <label for="edit-chapter-difficulty">Difficulty (1-10)</label>
                         <input type="number" id="edit-chapter-difficulty" min="1" max="10" required>
                     </div>
                     <button type="submit" class="btn-primary w-full">Update Chapter</button>
@@ -309,7 +336,7 @@
                 <button class="btn-secondary" onclick="openAddChapterModal()"><i class="ph ph-plus"></i> Add Chapter</button>
             </div>
             <div class="form-group">
-                <label>Select Subject</label>
+                <label for="chapter-subject-select">Select Subject</label>
                 <select id="chapter-subject-select" onchange="renderChapterList()"></select>
             </div>
             <div id="chapters-list" class="list-group"></div>
@@ -382,19 +409,19 @@
             <div class="card mb-4">
                 <h3>Notes</h3>
                 <div class="form-group">
-                    <label>What I understood</label>
+                    <label for="note-understood">What I understood</label>
                     <textarea id="note-understood" rows="2"></textarea>
                 </div>
                 <div class="form-group">
-                    <label>What confused me</label>
+                    <label for="note-confused">What confused me</label>
                     <textarea id="note-confused" rows="2"></textarea>
                 </div>
                 <div class="form-group">
-                    <label>Key points</label>
+                    <label for="note-keypoints">Key points</label>
                     <textarea id="note-keypoints" rows="2"></textarea>
                 </div>
                 <div class="form-group">
-                    <label>Mistakes</label>
+                    <label for="note-mistakes">Mistakes</label>
                     <textarea id="note-mistakes" rows="2"></textarea>
                 </div>
             </div>
@@ -410,7 +437,7 @@
             <div class="card">
                 <h3>Quiz Results</h3>
                 <div class="form-group">
-                    <label>Score (%)</label>
+                    <label for="quiz-score">Score (%)</label>
                     <input type="number" id="quiz-score" min="0" max="100">
                 </div>
                 <button class="btn-primary w-full" onclick="saveSectionReview()">Save & Complete</button>
@@ -422,7 +449,7 @@
             <h2>Weak Points & Review</h2>
             <p class="text-muted">Topics that scored below passing criteria.</p>
             
-            <div class="card mb-4 bg-muted">
+            <div class="card mb-4 bg-muted hidden" id="diagnostic-card">
                 <div class="header-action">
                     <h3>Diagnostic AI Prompt</h3>
                     <button class="btn-secondary small" onclick="copyPrompt('diagnostic')"><i class="ph ph-copy"></i> Copy</button>
@@ -438,12 +465,12 @@
             <div class="modal-content card" style="max-width:480px">
                 <div class="modal-header">
                     <h3>Add Chapter</h3>
-                    <button class="icon-btn" onclick="closeAddChapterModal()"><i class="ph ph-x"></i></button>
+                    <button class="icon-btn" aria-label="Close" onclick="closeAddChapterModal()"><i class="ph ph-x"></i></button>
                 </div>
 
                 <!-- Step 1: Name -->
                 <div class="form-group">
-                    <label>Chapter Name</label>
+                    <label for="new-chap-name">Chapter Name</label>
                     <input type="text" id="new-chap-name" placeholder="e.g. Chapter 3: Neural Networks">
                 </div>
 
@@ -472,7 +499,7 @@
                 <!-- Fallback: manual entry shown only on error -->
                 <div id="manual-slide-fallback" class="hidden">
                     <div class="form-group" style="margin-top:0.5rem">
-                        <label>Slide Count <span class="label-hint">— enter manually</span></label>
+                        <label for="new-chap-slides-manual">Slide Count <span class="label-hint">— enter manually</span></label>
                         <input type="number" id="new-chap-slides-manual" min="1" placeholder="e.g. 48"
                                oninput="onManualSlideInput()">
                     </div>
@@ -496,11 +523,11 @@
                 <!-- Importance / Difficulty -->
                 <div class="form-row" style="margin-top:1rem">
                     <div class="form-group" style="margin:0">
-                        <label>Importance (1–10)</label>
+                        <label for="new-chap-importance">Importance (1–10)</label>
                         <input type="number" id="new-chap-importance" value="5" min="1" max="10">
                     </div>
                     <div class="form-group" style="margin:0">
-                        <label>Difficulty (1–10)</label>
+                        <label for="new-chap-difficulty">Difficulty (1–10)</label>
                         <input type="number" id="new-chap-difficulty" value="5" min="1" max="10">
                     </div>
                 </div>
@@ -519,7 +546,7 @@
             <div class="modal-content card">
                 <div class="modal-header">
                     <h3>AI Prompts</h3>
-                    <button class="icon-btn" onclick="hideModal('prompts-modal')"><i class="ph ph-x"></i></button>
+                    <button class="icon-btn" aria-label="Close" onclick="hideModal('prompts-modal')"><i class="ph ph-x"></i></button>
                 </div>
                 <div class="tabs mt-2">
                     <button class="tab active" onclick="switchPromptTab('warmup')">Warm-up</button>
@@ -534,6 +561,7 @@
 
     </div>
     <script src="config.js"></script>
+    <script src="planner.js"></script>
     <script src="script.js"></script>
 </body>
 </html>

@@ -1,0 +1,12 @@
+{
+  "name": "studyflow",
+  "private": true,
+  "scripts": {
+    "start": "python3 -m http.server 8765 --bind 127.0.0.1 -d StudyFlowProject",
+    "test": "node --test tests/planner.test.js",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

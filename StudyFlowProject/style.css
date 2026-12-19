@@ -1263,3 +1263,50 @@ select option { background: #1a1a2e; color: var(--text); }
     border-color: rgba(139,92,246,0.4);
     color: var(--primary-glow);
 }
+
+/* ── Layout by screen width ─────────────────────── */
+#app-container { max-width: none; padding-bottom: 2rem; }
+.screen { width: 100%; max-width: 640px; margin: 0 auto; }
+#subjects, #weekly-plan, #chapters { max-width: 960px; }
+.nav-inner { max-width: 960px; margin: 0 auto; }
+.nav-links { justify-content: center; }
+.nav-actions { margin-left: auto; }
+
+.courses-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 1rem; align-items: start; }
+.schedule-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 1rem; align-items: start; }
+.empty-state { grid-column: 1 / -1; }
+.empty-state > i { font-size: 2.5rem; color: var(--primary-glow); }
+.empty-state .btn-secondary { margin-top: 1rem; }
+
+.review-task { border-left-color: var(--accent); }
+.list-item-content { min-width: 0; overflow-wrap: anywhere; }
+.list-item-actions { display: flex; flex-direction: column; gap: 0.4rem; flex-shrink: 0; }
+.task-title, .course-card h3, .chapter-row-name { overflow-wrap: anywhere; }
+
+.loading-state { min-height: 70vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.75rem; color: var(--muted); }
+.loading-state i { font-size: 2rem; color: var(--primary-glow); }
+
+.sync-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.75rem; padding: 0.6rem 1rem; background: rgba(245,158,11,0.12); border-bottom: 1px solid rgba(245,158,11,0.35); color: var(--warning); font-size: 0.875rem; }
+
+.toast { max-width: calc(100vw - 2rem); width: max-content; white-space: normal; text-align: center; }
+
+:focus-visible { outline: 2px solid var(--soft-neon); outline-offset: 2px; }
+.radio-card:focus-within { outline: 2px solid var(--soft-neon); outline-offset: 2px; }
+
+/* Phones: brand and account actions on top, the four sections in a bottom tab bar. */
+@media (max-width: 639px) {
+    /* backdrop-filter would make the fixed tab bar position itself against the header. */
+    nav#top-nav { backdrop-filter: none; -webkit-backdrop-filter: none; background: #0C0C16; }
+    .nav-inner { height: 54px; padding: 0 1rem; }
+    .nav-links { position: fixed; left: 0; right: 0; bottom: 0; gap: 0; background: #0C0C16; border-top: 1px solid var(--card-border); padding: 0.35rem 0.5rem calc(0.35rem + env(safe-area-inset-bottom)); }
+    .nav-btn { flex: 1; flex-direction: column; gap: 0.15rem; font-size: 0.75rem; min-height: 48px; justify-content: center; }
+    .nav-btn i { font-size: 1.25rem; }
+    nav#top-nav:not(.hidden) ~ .screen { padding-bottom: 6rem; }
+    .screen { padding: 1.25rem 1rem; }
+    .toast { bottom: calc(5rem + env(safe-area-inset-bottom)); }
+    .list-item { flex-wrap: wrap; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}

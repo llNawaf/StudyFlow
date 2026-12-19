@@ -1,0 +1,8 @@
+// Local stack for development and the browser tests (`supabase start`).
+{
+  "project_id": "studyflow",
+  "auth": {
+    "site_url": "http://127.0.0.1:8765",
+    "additional_redirect_urls": ["http://127.0.0.1:8765/index.html"]
+  }
+}
